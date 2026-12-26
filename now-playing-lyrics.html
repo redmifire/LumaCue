@@ -1042,6 +1042,7 @@
       playbackRate: 1,
       isPlaying: false,
       hasSession: false,
+      requestId: null,
       autoHidden: false,
       lyricArgs: null,
       lyricsMode: "none",
@@ -1487,6 +1488,30 @@
       state.playbackRate = rate;
     }
 
+    const LOAD_GRACE_MS = 5000;
+    let loadingTimer = null;
+
+    function cancelLoadingTimeout() {
+      clearTimeout(loadingTimer);
+      loadingTimer = null;
+    }
+
+    function hideSession() {
+      cancelLoadingTimeout();
+      state.hasSession = false;
+      state.isPlaying = false;
+      updateVisibility();
+    }
+
+    function waitForTrack() {
+      if (!state.hasSession || loadingTimer !== null) return;
+      // Keep the last complete card, but freeze the lyrics and progress.
+      state.positionMs = currentPosition(Date.now());
+      state.isPlaying = false;
+      els.card.classList.remove("playing");
+      loadingTimer = setTimeout(hideSession, LOAD_GRACE_MS);
+    }
+
     let polling = false;
     async function pollSmtc() {
       if (polling) return;
@@ -1495,10 +1520,13 @@
         const data = await fetchJson(API_URL);
         const session = pickSession(data);
 
+        if (Number(data?.song_request?.playback_info?.PlaybackStatus) === 5 &&
+            data.song_request.request_id === state.requestId && state.requestId != null) {
+          hideSession();
+          return;
+        }
         if (!session || !session.media_properties) {
-          state.hasSession = false;
-          state.isPlaying = false;
-          updateVisibility();
+          waitForTrack();
           return;
         }
 
@@ -1507,19 +1535,30 @@
         const timeline = session.timeline_properties || {};
 
         const statusVal = Number(playback.PlaybackStatus ?? 0);
-        const title = media.Title || "Без названия";
+        if (!media.Title?.trim() || (statusVal !== 4 && statusVal !== 5)) {
+          waitForTrack();
+          return;
+        }
+        const title = media.Title;
         const artist = media.Artist || "";
         const album = media.AlbumTitle || "";
         const source = session.source_app_id || "";
         const lyricsKey = JSON.stringify([source, artist, title, album, media.TrackNumber || 0]);
         const newKey = session.request_id ? JSON.stringify([session.request_id, lyricsKey]) : lyricsKey;
+        const atEnd = state.durationMs > 0 && currentPosition(Date.now()) >= state.durationMs - 1500;
+        if (statusVal === 5 && !CONFIG.showWhilePaused && (newKey !== state.trackKey || atEnd)) {
+          waitForTrack();
+          return;
+        }
+        cancelLoadingTimeout();
         const art = media.Thumbnail || "";
         const thumb = trackCover(session, newKey, art.startsWith("/covers/") ? API_BASE + art : art, artist + title);
         const changed = newKey !== state.trackKey;
         if (changed) fadePreviousTrack();
         updateTimeline(timeline, playback, changed, state.hasSession && source === state.sourceId);
         state.sourceId = source;
-        state.hasSession = statusVal !== 0; // 0 = CLOSED
+        state.requestId = session.request_id ?? null;
+        state.hasSession = true;
         if (thumb !== state.lastThumb) {
           state.lastThumb = thumb;
           updateCover();
@@ -1542,9 +1581,7 @@
         updateVisibility();
       } catch (err) {
         console.warn("SMTC poll failed:", err);
-        state.hasSession = false;
-        state.isPlaying = false;
-        updateVisibility();
+        waitForTrack();
       } finally {
         polling = false;
       }

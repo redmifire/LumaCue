@@ -249,12 +249,48 @@
   request.playback_info.PlaybackStatus = 4;
   await pollSmtc();
   check(isCurrentlyVisible, "resumed request hidden");
+  let gap = {sessions: [], request_idle:true};
+  window.fetch = async () => ({ok:true, json:async () => gap});
+  const beforeGap = state.trackKey;
+  await pollSmtc();
+  const timer = loadingTimer;
+  const frozen = currentPosition(now);
+  now += 1500;
+  gap = {song_request:{...request,request_id:"18",playback_info:{PlaybackStatus:5}}};
+  await pollSmtc();
+  check(timer !== null && loadingTimer === timer && isCurrentlyVisible, "request gap restarted timeout");
+  check(currentPosition(now) === frozen && state.trackKey === beforeGap, "loading advanced old song");
+  gap = {song_request:request};
+  await pollSmtc();
+  check(isCurrentlyVisible && state.isPlaying && loadingTimer === null, "request failed to resume");
   const paused = {...session, playback_info:{PlaybackStatus:5}};
   check(!pickSession({sessions:[paused], request_idle:true}), "streamer flashed between requests");
   check(pickSession({sessions:[paused]}) === paused, "normal pause preference lost");
   window.fetch = async () => ({ ok: true, json: async () => ({ sessions: [session] }) });
   await pollSmtc();
   check(els.requester.hidden, "requester after queue");
+  const previousKey = state.trackKey;
+  const normalFetch = window.fetch;
+  const nativeTimeout = window.setTimeout;
+  let expire;
+  window.setTimeout = (callback, delay, ...args) => {
+    if (delay !== 5000) return nativeTimeout(callback, delay, ...args);
+    expire = callback;
+    return -1;
+  };
+  for (const sample of [null, {PlaybackStatus:0}, {PlaybackStatus:2}, {PlaybackStatus:3}]) {
+    const sessions = sample ? [{...session, playback_info:sample}] : [];
+    window.fetch = async () => ({ok:true,json:async () => ({sessions})});
+    await pollSmtc();
+    check(isCurrentlyVisible && state.trackKey === previousKey && loadingTimer !== null, "loading hid card");
+  }
+  window.setTimeout = nativeTimeout;
+  check(typeof expire === "function", "missing five-second timeout");
+  expire();
+  check(!isCurrentlyVisible && !state.hasSession, "idle card stayed visible");
+  window.fetch = normalFetch;
+  await pollSmtc();
+  check(loadingTimer === null && isCurrentlyVisible && state.isPlaying, "stale hide after loading");
   const rows = Array.from({length:1200}, (_,i) => "Synthetic row " + i);
   renderLyricsLines("plain", rows);
   for (const index of [0, 7, 8, 9, 10, 11, 12, 598, 599, 1199, 70, 2, -1, 0]) {

@@ -616,7 +616,7 @@
       <div class="card">
         <div class="tape" aria-hidden="true"><div class="reel"></div><div class="tape-glass"></div><div class="reel"></div></div>
         <div class="cover-placeholder" id="coverPlaceholder">♪</div>
-        <img class="cover-bg" id="coverBg" alt="Album cover" referrerpolicy="no-referrer" />
+        <img class="cover-bg" decoding="async" id="coverBg" alt="Album cover" referrerpolicy="no-referrer" />
         <div class="dim-overlay"></div>
         <div class="requester" id="requester" hidden></div>
 
@@ -1011,6 +1011,7 @@
           CONFIG.accentColor = String(cfg.accent);
         if (!params.has("artistColor") && cfg.artistColor)
           CONFIG.artistColor = String(cfg.artistColor);
+        const lyricsWereVisible = CONFIG.showLyrics;
         if (!params.has("showLyrics") && cfg.showLyrics !== undefined)
           CONFIG.showLyrics = Boolean(cfg.showLyrics);
         if (!params.has("opacity") && cfg.opacity !== undefined)
@@ -1019,10 +1020,14 @@
           CONFIG.lyricsOffsetMs = Number(cfg.offset);
 
         applyVisualConfig();
+        if (lyricsWereVisible && !CONFIG.showLyrics) lyricRequest?.abort();
+        if (!lyricsWereVisible && CONFIG.showLyrics && state.hasSession && state.lyricsMode === "none" && state.lyricArgs)
+          loadLyrics(...state.lyricArgs);
       } catch (_) {}
     }
 
     const lyricsCache = new Map();
+    let lyricRequest = null;
 
     const state = {
       trackKey: null,
@@ -1038,10 +1043,13 @@
       isPlaying: false,
       hasSession: false,
       autoHidden: false,
+      lyricArgs: null,
       lyricsMode: "none",
       syncedLines: [],
       plainLines: [],
       lineEls: [],
+      lyricRows: [],
+      firstRow: 0,
       activeIndex: -1,
     };
 
@@ -1141,27 +1149,21 @@
       els.lyricsTrack.style.transform = "translateY(0px)";
       els.lyricsTrack.innerHTML = "";
       state.lineEls = [];
+      state.lyricRows = lines;
+      state.firstRow = 0;
       state.activeIndex = null;
       state.lyricsMode = mode;
 
       if (mode === "none" || lines.length === 0) return;
 
-      const frag = document.createDocumentFragment();
-      for (const item of lines) {
-        const div = document.createElement("div");
-        div.className = "lyric-line";
-        div.textContent = mode === "synced" ? item.text : item;
-        frag.appendChild(div);
-        state.lineEls.push(div);
-      }
-      els.lyricsTrack.appendChild(frag);
+      layoutLyricWindow(0);
       if (canAnimate()) {
         els.lyricsTrack.animate([{ opacity: 0 }, { opacity: 1 }], CONFIG.animDuration);
       }
     }
 
-    async function fetchJson(url) {
-      const res = await fetch(url);
+    async function fetchJson(url, signal) {
+      const res = await fetch(url, { signal });
       if (!res.ok) return null;
       return res.json();
     }
@@ -1179,6 +1181,9 @@
     }
 
     async function loadLyrics(trackKey, title, artist, album, durationMs) {
+      lyricRequest?.abort();
+      lyricRequest = null;
+      if (!CONFIG.showLyrics) return;
       if (lyricsCache.has(trackKey)) {
         const cached = lyricsCache.get(trackKey);
         if (state.trackKey !== trackKey) return;
@@ -1188,6 +1193,8 @@
         return;
       }
 
+      lyricRequest = new AbortController();
+      const { signal } = lyricRequest;
       const durationSec = durationMs > 0 ? Math.round(durationMs / 1000) : 0;
       const cleanedTitle = cleanTitle(title);
       const safeAlbum = album && album !== "Unknown" ? album : "";
@@ -1197,26 +1204,28 @@
         const getParams = new URLSearchParams({ track_name: title, artist_name: artist });
         if (safeAlbum) getParams.set("album_name", safeAlbum);
         if (durationSec > 0) getParams.set("duration", String(durationSec));
-        found = await fetchJson(`https://lrclib.net/api/get?${getParams.toString()}`);
+        found = await fetchJson(`https://lrclib.net/api/get?${getParams.toString()}`, signal);
 
         if (!found || (!found.syncedLyrics && !found.plainLyrics)) {
           const searchParams = new URLSearchParams({ track_name: cleanedTitle || title });
           if (artist && artist !== "Unknown") searchParams.set("artist_name", artist);
-          const searchRes = await fetchJson(`https://lrclib.net/api/search?${searchParams.toString()}`);
+          const searchRes = await fetchJson(`https://lrclib.net/api/search?${searchParams.toString()}`, signal);
           found = pickBestSearchMatch(searchRes, durationSec);
         }
 
         if (!found || (!found.syncedLyrics && !found.plainLyrics)) {
           const q = `${artist && artist !== "Unknown" ? artist + " " : ""}${cleanedTitle || title}`.trim();
           if (q) {
-            const qRes = await fetchJson(`https://lrclib.net/api/search?q=${encodeURIComponent(q)}`);
+            const qRes = await fetchJson(`https://lrclib.net/api/search?q=${encodeURIComponent(q)}`, signal);
             found = pickBestSearchMatch(qRes, durationSec);
           }
         }
       } catch (err) {
+        if (signal.aborted) return;
         console.warn("Lyrics fetch failed:", err);
       }
 
+      if (signal.aborted) return;
       let result = { mode: "none", syncedLines: [], plainLines: [] };
       if (found && found.syncedLyrics) {
         const parsed = parseLrc(found.syncedLyrics);
@@ -1227,6 +1236,7 @@
         if (plain.length > 0) result = { mode: "plain", syncedLines: [], plainLines: plain };
       }
 
+      if (lyricsCache.size >= 48) lyricsCache.delete(lyricsCache.keys().next().value);
       lyricsCache.set(trackKey, result);
       if (state.trackKey !== trackKey) return;
       state.syncedLines = result.syncedLines;
@@ -1275,15 +1285,18 @@
     function fadePreviousTrack() {
       els.cardWrap.querySelector(".outgoing")?.remove();
       if (!isCurrentlyVisible || !canAnimate()) return;
+      const styles = getComputedStyle(els.card);
+      const titleMotion = getComputedStyle(els.titleTrack).transform;
+      const lyricMotion = getComputedStyle(els.lyricsTrack).transform;
       const old = els.card.cloneNode(true);
       for (const prop of ["--accent", "--artist-color"])
-        old.style.setProperty(prop, getComputedStyle(els.card).getPropertyValue(prop));
+        old.style.setProperty(prop, styles.getPropertyValue(prop));
       old.classList.add("outgoing");
       old.setAttribute("aria-hidden", "true");
       old.querySelectorAll("[id]").forEach(el => el.removeAttribute("id"));
       old.querySelector(".progress-bar").remove();
-      old.querySelector(".title-track").style.transform = getComputedStyle(els.titleTrack).transform;
-      old.querySelector(".lyrics-track").style.transform = getComputedStyle(els.lyricsTrack).transform;
+      old.querySelector(".title-track").style.transform = titleMotion;
+      old.querySelector(".lyrics-track").style.transform = lyricMotion;
       els.cardWrap.appendChild(old);
       const fade = old.animate([{ opacity: 1 }, { opacity: 0 }],
         { duration: CONFIG.animDuration, easing: "ease-in-out", fill: "forwards" });
@@ -1295,7 +1308,7 @@
     function coverColor(image) {
       const canvas = document.createElement("canvas");
       canvas.width = canvas.height = 40;
-      const ctx = canvas.getContext("2d");
+      const ctx = canvas.getContext("2d", {willReadFrequently:true});
       ctx.drawImage(image, 0, 0, 40, 40);
       const pixels = ctx.getImageData(0, 0, 40, 40).data;
       const bins = new Map();
@@ -1310,7 +1323,10 @@
         bin.sum[0] += r; bin.sum[1] += g; bin.sum[2] += b;
         bins.set(id, bin);
       }
-      const best = [...bins.values()].sort((a,b) => b.score - a.score)[0];
+      let best = null;
+      for (const bin of bins.values()) {
+        if (!best || bin.score > best.score) best = bin;
+      }
       if (!best) return null;
       const rgb = best.sum.map(c => c / best.n);
       const luma = rgb[0]*0.213 + rgb[1]*0.715 + rgb[2]*0.072;
@@ -1336,12 +1352,25 @@
         : CONFIG.useCustomColors ? CONFIG.artistColor : "#d6b29c");
     }
 
-    els.coverBg.onload = () => {
-      if (els.coverBg.currentSrc !== state.lastThumb) return;
-      try { sampledColor = coverColor(els.coverBg); }
-      catch { sampledColor = null; }
+    const coverPalette = new Map();
+    function sampleArt() {
+      const url = els.coverBg.currentSrc;
+      if (!CONFIG.autoAccent || !CONFIG.showArt || !url || url !== state.lastThumb ||
+          !els.coverBg.complete || !els.coverBg.naturalWidth) return;
+      if (coverPalette.has(url)) {
+        sampledColor = coverPalette.get(url);
+      } else {
+        try { sampledColor = coverColor(els.coverBg); }
+        catch { sampledColor = null; }
+        // Never retain full-size base64 artwork in a cache key.
+        if (url.length <= 2048) {
+          if (coverPalette.size >= 40) coverPalette.delete(coverPalette.keys().next().value);
+          coverPalette.set(url, sampledColor);
+        }
+      }
       applyAccent();
-    };
+    }
+    els.coverBg.onload = sampleArt;
 
     function recordCover(name) {
       let hue = 0;
@@ -1381,9 +1410,11 @@
     function trackCover(session, key, thumb, name) {
       if (!session.request_id) {
         requestArt = null;
-        return thumb;
+        return CONFIG.showArt ? thumb : "";
       }
-      if (requestArt?.key !== key) requestArt = {key, fallback:recordCover(name)};
+      if (requestArt?.key !== key) requestArt = {key, name};
+      if (!CONFIG.showArt) return "";
+      if (!thumb || thumb === requestArt.failed) requestArt.fallback ??= recordCover(name);
       return thumb && thumb !== requestArt.failed ? thumb : requestArt.fallback;
     }
 
@@ -1391,19 +1422,21 @@
       if (!requestArt || els.coverBg.currentSrc !== state.lastThumb ||
           state.lastThumb === requestArt.fallback) return;
       requestArt.failed = state.lastThumb;
-      state.lastThumb = requestArt.fallback;
+      state.lastThumb = requestArt.fallback ??= recordCover(requestArt.name);
       updateCover();
     };
 
     function updateCover() {
       const show = CONFIG.showArt && !!state.lastThumb;
       els.coverBg.classList.toggle("loaded", show);
-      if (state.lastThumb !== (els.coverBg.getAttribute("src") || "")) {
+      if ((show ? state.lastThumb : "") !== (els.coverBg.getAttribute("src") || "")) {
         sampledColor = null;
-        if (state.lastThumb) els.coverBg.src = state.lastThumb;
+        if (show) els.coverBg.src = state.lastThumb;
         else els.coverBg.removeAttribute("src");
       }
-      applyAccent();
+      if (show && CONFIG.autoAccent && !sampledColor && els.coverBg.complete && els.coverBg.naturalWidth)
+        sampleArt();
+      else applyAccent();
       els.coverPlaceholder.style.display = CONFIG.showArt && !show ? "flex" : "none";
     }
 
@@ -1502,7 +1535,8 @@
           triggerAutoHide();
 
           renderLyricsLines("none", []);
-          loadLyrics(newKey, title, artist, album, state.waitingForStart ? 0 : state.durationMs);
+          state.lyricArgs = [newKey, title, artist, album, state.waitingForStart ? 0 : state.durationMs];
+          loadLyrics(...state.lyricArgs);
         }
 
         updateVisibility();
@@ -1516,23 +1550,54 @@
       }
     }
 
-    function updateLyricScroll(index) {
-      if (index === state.activeIndex || state.lineEls.length === 0) return;
-      const firstLayout = state.activeIndex === null;
-      state.activeIndex = index;
-
-      for (let i = 0; i < state.lineEls.length; i++) {
-        const el = state.lineEls[i];
-        el.classList.toggle("active", i === index);
-        el.classList.toggle("near", Math.abs(i - index) === 1);
+    // Keep a small window around the playing phrase. A track change also
+    // clones this subtree for the fade, so its cost must not grow with duration.
+    const lyricRadius = 8;
+    function layoutLyricWindow(index) {
+      const first = Math.max(0, index - lyricRadius);
+      const end = Math.min(state.lyricRows.length, index + lyricRadius + 1);
+      const nodes = [];
+      for (let i = first; i < end; i++) {
+        let line = state.lineEls[i - state.firstRow];
+        if (!line) {
+          line = document.createElement("div");
+          line.className = "lyric-line";
+          const row = state.lyricRows[i];
+          line.textContent = state.lyricsMode === "synced" ? row.text : row;
+        }
+        nodes.push(line);
       }
-
-      centerLyrics(index, firstLayout);
+      state.firstRow = first;
+      state.lineEls = nodes;
+      els.lyricsTrack.replaceChildren(...nodes);
     }
 
-    function centerLyrics(index, instant = false) {
+    function updateLyricScroll(index) {
+      if (index === state.activeIndex || !state.lineEls.length) return;
+      const previous = state.activeIndex;
+      let instant = previous === null;
+      const localIndex = index - state.firstRow;
+      if (index >= 0 && (localIndex < 4 && state.firstRow > 0 ||
+          localIndex >= state.lineEls.length - 4 && state.firstRow + state.lineEls.length < state.lyricRows.length)) {
+        layoutLyricWindow(index);
+        // Rebase the translation on the previous line before animating the next.
+        if (previous !== null && previous >= state.firstRow && previous < state.firstRow + state.lineEls.length) {
+          centerLyrics(previous, true);
+        } else instant = true;
+      }
+      state.activeIndex = index;
+      state.lineEls.forEach((line, i) => {
+        const distance = Math.abs(state.firstRow + i - index);
+        line.classList.toggle("active", distance === 0);
+        line.classList.toggle("near", distance === 1);
+      });
+      centerLyrics(index, instant);
+    }
+
+    function centerLyrics(songIndex, instant = false) {
+      const index = songIndex - state.firstRow;
       if (instant) els.lyricsTrack.style.transition = "none";
-      if (index >= 0 && state.lineEls[index]) {
+      if (songIndex !== null && index >= 0 && state.lineEls[index]) {
         const activeEl = state.lineEls[index];
         // Fit wrapped lines between the requester and metadata, outside the faded edges.
         activeEl.style.removeProperty("font-size");
@@ -1636,12 +1701,13 @@
         if (CONFIG.showLyrics) {
           const lyricTime = currentPos + CONFIG.lyricsOffsetMs;
           if (state.lyricsMode === "synced" && state.syncedLines.length > 0) {
-            let idx = -1;
-            for (let i = 0; i < state.syncedLines.length; i++) {
-              if (state.syncedLines[i].timeMs <= lyricTime) idx = i;
-              else break;
+            let low = 0, high = state.syncedLines.length;
+            while (low < high) {
+              const mid = Math.floor((low + high) / 2);
+              if (state.syncedLines[mid].timeMs <= lyricTime) low = mid + 1;
+              else high = mid;
             }
-            updateLyricScroll(idx);
+            updateLyricScroll(low - 1);
           } else if (state.lyricsMode === "plain" && state.plainLines.length > 0 && state.durationMs > 0) {
             const ratio = Math.min(0.999, Math.max(0, currentPos / state.durationMs));
             updateLyricScroll(Math.floor(ratio * state.plainLines.length));

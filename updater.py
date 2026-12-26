@@ -11,7 +11,7 @@ from pathlib import Path
 from urllib.request import Request, urlopen
 from urllib.error import HTTPError, URLError
 
-VERSION = "1.4.2"
+VERSION = "1.4.4"
 REPO = "redmifire/LumaCue"
 HOME = "https://github.com/" + REPO
 LATEST = "https://api.github.com/repos/" + REPO + "/releases/latest"

@@ -26,6 +26,92 @@ function applySettings(settings) {
 const settings = send({type:"settings"});
 const ready = desktop ? applySettings(settings) : settings.then(applySettings);
 
+// WebView2 keeps this per Tearin profile, independently of the EXE filename.
+// Only keep a relative queue route. Avoid persisting signed widget and login URLs.
+const queueKey = "lumacue.queue.v1";
+function queueRoute(page = location) {
+  const {pathname, hash, search} = page;
+  if (/auth|login|logout|token|password|callback|widget|embed|secret|reset/i.test(pathname + hash)) return "";
+  if (!/^\/(?!\/)[\w/.-]*$/.test(pathname) || !/^#?[\w/.-]*$/.test(hash)) return "";
+  const query = new URLSearchParams(search);
+  for (const [name, value] of query) {
+    if (!/^(?:queue|queue_?id|tab|section|page|playlist|playlist_?id|list|list_?id)$/i.test(name)
+        || !/^[\p{L}\p{N} _.-]{1,80}$/u.test(value)) return "";
+  }
+  return pathname + search + hash;
+}
+
+function isQueueList(node) {
+  return /очеред|реквест|queue|playlist|плейлист|request/i.test(
+    [node.id,node.name,node.className,node.getAttribute("aria-label")].join(" "));
+}
+
+function currentChoice() {
+  const controls = [...document.querySelectorAll('select,[role="tab"][aria-selected="true"]')];
+  const lists = controls.filter(node => node.getClientRects().length && isQueueList(node));
+  return lists.length === 1 ? queueChoice(lists[0]) : null;
+}
+
+function queueChoice(node) {
+  if (!node || !node.isConnected) return null;
+  if (node instanceof HTMLSelectElement && !node.multiple && node.selectedIndex >= 0) {
+    const option = node.selectedOptions[0];
+    if (!option.disabled && option.label.trim())
+      return {path:selector(node), label:option.label.trim().slice(0,120), value:option.value.slice(0,128)};
+  }
+  if (node.matches('[role="tab"][aria-selected="true"]') && node.textContent.trim()) {
+    return {path:selector(node.parentElement), label:node.textContent.trim().slice(0,120), tab:true};
+  }
+  return null;
+}
+
+let savedQueue = null;
+let restoring = false;
+let restoreDeadline = 0;
+function saveQueue(choice) {
+  const route = queueRoute();
+  if (!desktop || !route) return false;
+  try {
+    const data = {route,choice};
+    localStorage.setItem(queueKey,JSON.stringify(data));
+    savedQueue = data;
+    restoring = false;
+    return true;
+  } catch { return false; }
+}
+
+function restoreChoice() {
+  if (!restoring) return true;
+  if (performance.now() > restoreDeadline) {
+    restoring = false;
+    return true;
+  }
+  const choice = savedQueue.choice;
+  let container;
+  try { container = fieldNode("choice",{choice:choice.path}); }
+  catch { restoring = false; return true; }
+  if (!container) return false;
+  if (choice.tab) {
+    const tabs = [...container.querySelectorAll('[role="tab"]')].filter(tab =>
+      tab.textContent.trim() === choice.label && !tab.matches(':disabled,[aria-disabled="true"]'));
+    if (tabs.length !== 1) return false;
+    restoring = false;
+    if (tabs[0].getAttribute("aria-selected") === "true") return true;
+    tabs[0].click();
+  } else {
+    if (!(container instanceof HTMLSelectElement) || container.disabled) return false;
+    const matches = [...container.options].filter(o => !o.disabled && o.label.trim() === choice.label &&
+      (!o.hasAttribute("value") || o.value === choice.value));
+    if (matches.length !== 1) return false;
+    restoring = false;
+    if (container.selectedOptions[0] === matches[0]) return true;
+    container.selectedIndex = matches[0].index;
+    for (const name of ["input","change"]) container.dispatchEvent(new Event(name,{bubbles:true}));
+  }
+  // Give the site a poll cycle to render the selected queue.
+  return false;
+}
+
 function selector(node) {
   const path = [];
   for (let item = node; item && item !== document.body; item = item.parentElement) {
@@ -221,6 +307,7 @@ async function connect(selected) {
   if (ok !== true) return "Не удалось сохранить поля";
   fields = selected;
   connected = true;
+  if (desktop) saveQueue(selected.queueChoice || currentChoice());
   return await update(true) || "Подключение…";
 }
 
@@ -264,9 +351,12 @@ function wizard() {
     ] : []),
     [null,"Всё верно?",desktop ? "Проверьте поля и нажмите «Подключить»." : "После подключения держите эту вкладку открытой."]
   ];
+  if (desktop) steps.splice(steps.length - 1, 0,
+    ["queueChoice","Список реквестов","Выберите нужную очередь в Tearin заранее. Здесь нажмите на её выпадающий список или активную вкладку. Если список один, пропустите шаг."]);
   const confirmStep = steps.length - 1;
   while (get("nav").children.length < steps.length) get("nav").append(document.createElement("i"));
   const draft = desktop ? {...fields} : {};
+  if (desktop && savedQueue?.choice) draft.queueChoice = savedQueue.choice;
   let step = 0, saving = false;
   const events = new AbortController();
   const opts = {capture:true,signal:events.signal};
@@ -292,6 +382,7 @@ function wizard() {
       (desktop ? "\nИсполнитель · " + (read("artist",draft) || "Автопоиск") +
        "\nОбложка · " + (read("cover",draft) ? "Выбрана" : "Автопоиск") +
        "\nПауза · " + (draft.control ? "Кнопка выбрана" : "Автопоиск") +
+       "\nСписок реквестов · " + (draft.queueChoice?.label || "Текущая страница") +
        "\nСчётчик · " + (read("clock",draft) || "Пропущен") : "") +
       "\nОчередь · " + (draft.waiting ? read("waiting",draft) || "Пусто" : "Без отслеживания")
       : !keep.hidden ? "Поле сохранено. Нажмите «Оставить» или выберите другое поле." : "Наведите курсор на текст";
@@ -337,6 +428,17 @@ function wizard() {
     if (!outside(e)) return;
     e.preventDefault();
     e.stopImmediatePropagation();
+    if (steps[step][0] === "queueChoice") {
+      const selected = queueChoice(e.target.closest('select,[role="tab"]'));
+      if (!selected) {
+        output.textContent = "Нажмите на список или выбранную вкладку очереди";
+        return;
+      }
+      draft.queueChoice = selected;
+      step++;
+      render();
+      return;
+    }
     let node = e.target;
     if (steps[step][0] === "control") node = node.closest("button,[role=button]") || node;
     if (!(node instanceof HTMLElement) || node.closest("input,textarea,[contenteditable=true],body > script") ||
@@ -388,14 +490,45 @@ if (desktop) {
       suspended = new WeakSet();
     }
   }
+  document.addEventListener("change", event => {
+    const node = event.target;
+    if (!connected || !event.isTrusted || !(node instanceof HTMLSelectElement)) return;
+    if (isQueueList(node) || (savedQueue?.choice?.path && node.matches(savedQueue.choice.path))) {
+      const choice = queueChoice(node);
+      if (choice) saveQueue(choice);
+    }
+  },true);
   window.lumaCue = action => {
-    if (action === "restore") return connected;
+    if (action === "restore" || action === "startup") {
+      if (!connected) return false;
+      try { savedQueue = JSON.parse(localStorage.getItem(queueKey)); } catch {}
+      if (savedQueue?.route && savedQueue.route !== queueRoute()) {
+        if (action === "startup" && location.pathname === "/" && !location.search && !location.hash) {
+          try {
+            const url = new URL(savedQueue.route, location.origin);
+            if (url.origin === location.origin && !url.username && !url.password &&
+                queueRoute(url) === savedQueue.route) {
+              location.replace(url.href);
+              return false;
+            }
+          } catch {}
+        }
+      } else if (savedQueue?.choice) {
+        restoring = true;
+        restoreDeadline = performance.now() + 15000;
+      }
+      return true;
+    }
+    if (action === "remember") {
+      return saveQueue(currentChoice() || (savedQueue?.route === queueRoute() ? savedQueue.choice : null));
+    }
     if (action === "background" || action === "foreground") {
       setBackground(action === "background");
       return true;
     }
     if (action === "wizard") { wizard(); return true; }
     if (action === "disconnect") {
+      restoring = false;
       connected = false;
       closeWizard?.();
       try { localStorage.setItem("lumacue.connected", "0"); } catch {}
@@ -405,8 +538,13 @@ if (desktop) {
       if (!fields.user || !fields.title) return false;
       try { localStorage.setItem("lumacue.connected", "1"); } catch {}
       connected = true;
+      if (fieldNode("user") || fieldNode("title") || fieldNode("waiting"))
+        saveQueue(currentChoice() || (savedQueue?.route === queueRoute() ? savedQueue.choice : fields.queueChoice || null));
     }
-    return connected ? snapshot() : null;
+    if (!connected || !restoreChoice()) return null;
+    if (savedQueue?.route !== queueRoute() && (fieldNode("user") || fieldNode("waiting") || fieldNode("title")))
+      saveQueue(currentChoice());
+    return snapshot();
   };
 } else {
 chrome.runtime.onMessage.addListener((message,sender,respond) => {

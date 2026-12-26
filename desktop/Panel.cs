@@ -17,6 +17,7 @@ class PanelWindow : Form {
     NotifyIcon tray;
     readonly string preview;
     bool installed, busy, active;
+    bool firstPage = true;
     bool background;
     string lastSnapshot;
     readonly System.Diagnostics.Stopwatch heartbeat = new System.Diagnostics.Stopwatch();
@@ -58,6 +59,7 @@ class PanelWindow : Form {
             Add("Назад", () => { if (browser.CanGoBack) browser.GoBack(); });
             Add("Обновить", () => { if (browser.CoreWebView2 != null) browser.Reload(); });
             Add("Выбрать поля", () => Command("wizard"));
+            Add("Запомнить очередь", () => Command("remember"));
             Add("Подключить", () => Command("connect"));
             Add("Отключить", () => Command("disconnect"));
             bar.Controls.Add(state);
@@ -153,8 +155,10 @@ class PanelWindow : Form {
                 string result = await browser.ExecuteScriptAsync("(() => { if(location.origin !== 'https://tearin-bot.ru') return false; const lumaDesktop=true;\n" + file.ReadToEnd() + "\nreturn true; })()");
                 installed = result == "true";
             }
-            if (installed && await browser.ExecuteScriptAsync("window.lumaCue('restore')") == "true" && installed && Trusted()) {
-                state.Text = "Поля сохранены · откройте очередь";
+            string restore = firstPage ? "startup" : "restore";
+            firstPage = false;
+            if (installed && await browser.ExecuteScriptAsync("window.lumaCue('" + restore + "')") == "true" && installed && Trusted()) {
+                state.Text = "Поля загружены · подключение…";
                 timer.Start();
                 Poll(null, EventArgs.Empty);
             } else {
@@ -167,6 +171,10 @@ class PanelWindow : Form {
         if (!installed || !Trusted()) { state.Text = "Откройте очередь Tearin Bot"; return; }
         try {
             string result = await browser.ExecuteScriptAsync("window.lumaCue('" + name + "')");
+            if (name == "remember") {
+                state.Text = result == "true" ? "Очередь сохранена" : "Откройте страницу очереди";
+                return;
+            }
             if (name == "disconnect") { Disconnect(); state.Text = "Отключено"; }
             else if (result == "false") state.Text = "Сначала выберите поля";
             else if (name == "connect" || name == "wizard") {

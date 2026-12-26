@@ -5,9 +5,16 @@ from werkzeug.serving import make_server
 app=Flask(__name__)
 @app.route("/")
 def mock():
-    return """<div class="playing"><b>Alice</b><span>Track</span></div><script>
+    return """<script>
     localStorage.setItem("lumacue.fields",JSON.stringify({user:".playing b",title:".playing span"}));
-    function report() { document.querySelector("span").textContent = document.visibilityState; }
+    localStorage.setItem("lumacue.queue.v1",JSON.stringify({route:"/queue?queue=2",choice:{path:"select",value:"2",label:"Music"}}));
+    </script>"""
+
+@app.route("/queue")
+def restored_queue():
+    return """<select><option value="1">Other</option><option value="2">Music</option></select><div class="playing"><b>Alice</b><span>Track</span></div><script>
+    function report() { document.querySelector("span").textContent = document.visibilityState+"-"+document.querySelector("select").value; }
+    document.querySelector("select").addEventListener("change",report);
     document.addEventListener("visibilitychange",report);
     report();
     </script>"""
@@ -31,11 +38,11 @@ with tempfile.TemporaryDirectory() as folder,make_server("127.0.0.1",0,app) as s
     threading.Thread(target=read_panel,daemon=True).start()
     try:
         result=q.get(timeout=12)
-        assert result["user"]=="Alice" and result["title"]=="hidden", result
+        assert result["user"]=="Alice" and result["title"]=="hidden-2", result
         proc.stdin.write(b"show\n")
         proc.stdin.flush()
         restored=q.get(timeout=6)
-        assert restored["title"]=="visible", restored
+        assert restored["title"]=="visible-2", restored
         print("WebView2 hidden in tray, queue active and window restored")
     finally:
         try:

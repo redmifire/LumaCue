@@ -255,6 +255,25 @@
   window.fetch = async () => ({ ok: true, json: async () => ({ sessions: [session] }) });
   await pollSmtc();
   check(els.requester.hidden, "requester after queue");
+  const rows = Array.from({length:1200}, (_,i) => "Synthetic row " + i);
+  renderLyricsLines("plain", rows);
+  for (const index of [0, 7, 8, 9, 10, 11, 12, 598, 599, 1199, 70, 2, -1, 0]) {
+    updateLyricScroll(index);
+    check(els.lyricsTrack.childElementCount <= 17, "offscreen lyrics accumulated");
+    const active = els.lyricsTrack.querySelector(".active");
+    check(index < 0 ? !active : active?.textContent === rows[index], "wrong line after seek");
+    if (active) check(active.classList.contains("in-frame"), "seek outside frame");
+  }
+  let pendingSignal;
+  window.fetch = (url, opts) => new Promise((resolve,reject) => {
+    pendingSignal = opts.signal;
+    pendingSignal.addEventListener("abort", () => reject(new DOMException("cancelled","AbortError")));
+  });
+  const slow = loadLyrics("stale","Test","","",0);
+  await loadLyrics(state.trackKey, "D","","",0);
+  check(pendingSignal?.aborted, "old lookup still running on cache hit");
+  await slow;
+  check(!lyricsCache.has("stale"), "cancelled lookup cached");
   document.body.removeAttribute("class");
   document.body.textContent = "PASS";
 })().catch(error => { document.body.textContent = error.stack; });

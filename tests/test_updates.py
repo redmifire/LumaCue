@@ -92,6 +92,11 @@ class ReleaseTest(unittest.TestCase):
             self.assertNotEqual(copied.parent, helper.parent)
             self.assertEqual(copied.read_bytes(), helper.read_bytes())
             self.assertEqual(call.kwargs["env"]["PYINSTALLER_RESET_ENVIRONMENT"],"1")
+            self.assertNotIn("_PYI_APPLICATION_HOME_DIR",call.kwargs["env"])
+            self.assertEqual(call.args[0][-1],"0")
+            with patch.object(sys, "frozen", True, create=True), patch.object(os,"getppid",return_value=12345):
+                updater.install(helper, base / "App.exe", base / ".lumacue-check.tmp", "0"*64)
+                self.assertEqual(start.call_args.args[0][-1],"12345")
 
     def test_swap(self):
         folder = Path(self.folder) / "Путь с пробелами"

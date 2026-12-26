@@ -4,8 +4,32 @@ using System.Diagnostics;
 using System.Threading;
 using System.Security.Cryptography;
 using System.Windows.Forms;
+using System.Runtime.InteropServices;
 
 class Upgrade {
+    [DllImport("kernel32.dll", CharSet = CharSet.Unicode)]
+    static extern bool SetDllDirectory(string path);
+
+    static void WaitForExit(int pid, string expectedPath) {
+        if (pid <= 0) return;
+        Process process;
+        try { process = Process.GetProcessById(pid); }
+        catch (ArgumentException) { return; }
+        using (process) {
+            if (expectedPath != null) {
+                try {
+                    if (process.HasExited || !String.Equals(process.MainModule.FileName, expectedPath,
+                            StringComparison.OrdinalIgnoreCase)) return;
+                } catch (InvalidOperationException) { return; }
+                catch (System.ComponentModel.Win32Exception) {
+                    if (process.HasExited) return;
+                    throw;
+                }
+            }
+            if (!process.WaitForExit(45000)) throw new IOException("Закройте LumaCue.");
+        }
+    }
+
     static string Hash(string path) {
         using (var stream = File.OpenRead(path))
         using (var sha = SHA256.Create())
@@ -14,7 +38,7 @@ class Upgrade {
 
     [STAThread]
     static int Main(string[] args) {
-        if (args.Length != 4) return 2;
+        if (args.Length != 4 && args.Length != 5) return 2;
         var target = Path.GetFullPath(args[1]);
         var file = Path.GetFullPath(args[2]);
         var backup = target + ".bak";
@@ -24,10 +48,14 @@ class Upgrade {
             || !file.EndsWith(".tmp")) return 2;
         bool swapped = false;
         try {
-            Process current = null;
-            try { current = Process.GetProcessById(int.Parse(args[0])); }
-            catch (ArgumentException) {}
-            if (current != null && !current.WaitForExit(45000)) throw new IOException("Закройте LumaCue.");
+            SetDllDirectory(null);
+            WaitForExit(int.Parse(args[0]), null);
+            if (args.Length == 5) {
+                WaitForExit(int.Parse(args[4]), target);
+                var data = Directory.CreateDirectory(Path.Combine(folder, "LumaCue.data"));
+                data.Attributes |= FileAttributes.Hidden;
+                backup = Path.Combine(data.FullName, Path.GetFileName(target) + ".bak");
+            }
             if (Hash(file) != args[3]) throw new IOException("Ошибка проверки SHA-256.");
             for (int attempt = 0; ; attempt++) {
                 try {
@@ -45,7 +73,10 @@ class Upgrade {
             foreach (string key in new string[] { "_PYI_APPLICATION_HOME_DIR", "_PYI_ARCHIVE_FILE",
                     "_PYI_PARENT_PROCESS_LEVEL", "_PYI_SPLASH_IPC", "_MEIPASS2" })
                 launch.EnvironmentVariables.Remove(key);
-            Process.Start(launch);
+            using (var started = Process.Start(launch)) {
+                if (started.WaitForExit(3000) && started.ExitCode != 0)
+                    throw new IOException("Новая версия завершилась с ошибкой при запуске.");
+            }
             return 0;
         } catch (Exception err) {
             if (swapped) {
@@ -54,6 +85,12 @@ class Upgrade {
             }
             MessageBox.Show("Не удалось обновить LumaCue. " + err.Message, "LumaCue");
             return 1;
+        } finally {
+            if (!swapped) {
+                try { File.Delete(file); }
+                catch (IOException) {}
+                catch (UnauthorizedAccessException) {}
+            }
         }
     }
 }

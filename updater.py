@@ -5,13 +5,14 @@ import os
 import re
 import ssl
 import subprocess
+import sys
 import certifi
 import tempfile
 from pathlib import Path
 from urllib.request import Request, urlopen
 from urllib.error import HTTPError, URLError
 
-VERSION = "1.4.6"
+VERSION = "1.4.7"
 REPO = "redmifire/LumaCue"
 HOME = "https://github.com/" + REPO
 LATEST = "https://api.github.com/repos/" + REPO + "/releases/latest"
@@ -99,20 +100,37 @@ def download(release, folder):
         raise
 
 
+def helper_folder():
+    return Path(os.environ["LOCALAPPDATA"]) / "LumaCue" / "Updater"
+
+
+def clean_helpers():
+    # A running Windows executable is locked. Retry its removal at the next start.
+    folder = helper_folder()
+    for path in [folder / "Upgrade.exe", *folder.glob("Upgrade-????????.exe")]:
+        try:
+            path.unlink(missing_ok=True)
+        except OSError:
+            pass
+
+
 def install(helper, target, staged, digest):
     # The one-file bootloader must be free to remove its extraction directory.
     # Run the helper from a separate directory and use a fresh extraction for the new EXE.
-    folder = Path(os.environ["LOCALAPPDATA"]) / "LumaCue" / "Updater"
+    folder = helper_folder()
     folder.mkdir(parents=True, exist_ok=True)
-    executable = folder / "Upgrade.exe"
-    with tempfile.NamedTemporaryFile(dir=folder, delete=False) as copy:
-        path = Path(copy.name)
-        copy.write(helper.read_bytes())
+    copy = tempfile.NamedTemporaryFile(dir=folder, prefix="Upgrade-", suffix=".exe", delete=False)
+    executable = Path(copy.name)
     try:
-        os.replace(path, executable)
-        env = os.environ.copy()
+        with copy:
+            copy.write(helper.read_bytes())
+        env = {key:value for key,value in os.environ.items()
+               if not key.upper().startswith("_PYI_") and key.upper() != "_MEIPASS2"}
         env["PYINSTALLER_RESET_ENVIRONMENT"] = "1"
-        return subprocess.Popen([str(executable), str(os.getpid()), str(target), str(staged), digest],
+        # Windows one-file builds have an outer process which owns the DLL directory.
+        bootloader = os.getppid() if getattr(sys, "frozen", False) else 0
+        return subprocess.Popen([str(executable), str(os.getpid()), str(target), str(staged), digest, str(bootloader)],
                                 cwd=target.parent, env=env, creationflags=subprocess.CREATE_NO_WINDOW)
-    finally:
-        path.unlink(missing_ok=True)
+    except Exception:
+        executable.unlink(missing_ok=True)
+        raise

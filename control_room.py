@@ -42,6 +42,7 @@ class ControlRoom:
         self.bot, self.sources, self.url = bot, sources, url
         self.resources = resources
         self.update_busy = False
+        self.overlay = None
         self.vars = {}
         self.tabset = None
         self.status = tk.StringVar()
@@ -275,11 +276,58 @@ class ControlRoom:
         links.pack(anchor="w",pady=8)
         for name,suffix in [("GitHub",""),("Сообщить об ошибке","/issues/new"),("Лицензии","/blob/main/THIRD_PARTY.md")]:
             self.button(links,name,lambda s=suffix:webbrowser.open(updater.HOME+s))
-        label("Профиль и шрифты", "Heading.TLabel")
+        label("Настройки, шрифты и резервная копия", "Heading.TLabel")
         label(str(self.profile.path.parent),"Hint.TLabel")
         self.button(tab,"Открыть папку",lambda:os.startfile(self.profile.path.parent))
 
+    def popup(self, title, action=None, proceed=None):
+        previous = self.root.focus_get()
+        shade = tk.Frame(self.root, bg="#101115")
+        self.overlay = shade
+        shade.place(x=0, y=0, relwidth=1, relheight=1)
+        win = ttk.Frame(shade, borderwidth=1, relief="solid")
+        win.place(relx=.5, rely=.5, anchor="center", relwidth=.88, relheight=.78)
+        win.columnconfigure(0, weight=1)
+        win.rowconfigure(1, weight=1)
+
+        def close(accepted=False):
+            self.root.unbind("<Escape>", escape)
+            shade.grab_release()
+            shade.destroy()
+            self.overlay = None
+            if previous and previous.winfo_exists():
+                previous.focus_set()
+            if proceed:
+                proceed(accepted)
+
+        header = ttk.Frame(win, padding=(18, 12))
+        header.grid(row=0, column=0, sticky="ew")
+        ttk.Label(header, text=title, style="Heading.TLabel").pack(side="left")
+        cross = ttk.Button(header, text="✕", width=3, command=close)
+        cross.pack(side="right")
+        body = ttk.Frame(win, padding=(18, 0))
+        body.grid(row=1, column=0, sticky="nsew")
+        bar = ttk.Frame(win, padding=14)
+        bar.grid(row=2, column=0, sticky="ew")
+        if action:
+            accept = self.button(bar, action, lambda:close(True), True)
+            accept.pack(side="right")
+        cancel = self.button(bar, "Позже" if action else "Закрыть", close)
+        cancel.pack(side="right")
+        def cycle(widget):
+            widget.focus_set()
+            return "break"
+        cross.bind("<Shift-Tab>", lambda event:cycle(cancel))
+        cancel.bind("<Tab>", lambda event:cycle(cross))
+        escape = self.root.bind("<Escape>", lambda event:close(), add="+")
+        shade.bind("<Button-1>", lambda event:close() if event.widget == shade else None)
+        shade.grab_set()
+        cancel.focus_set()
+        return body, bar
+
     def whats_new(self, release=None, proceed=None):
+        if self.overlay is not None:
+            return
         tag = release[0] if release else "v" + updater.VERSION
         if release:
             description = release[4]
@@ -293,20 +341,11 @@ class ControlRoom:
             except (OSError,IndexError):
                 description = "Открой описание версии на GitHub."
 
-        win = tk.Toplevel(self.root)
-        win.title("Что нового · LumaCue " + tag)
-        win.transient(self.root)
-        win.geometry("620x430")
-        win.minsize(470,320)
-        win.columnconfigure(0,weight=1)
-        win.rowconfigure(1,weight=1)
-        header = ttk.Frame(win,padding=(20,15))
-        header.grid(row=0,column=0,sticky="ew")
-        ttk.Label(header,text="LumaCue  " + tag,style="Heading.TLabel").pack(side="left")
+        body, bar = self.popup("Что нового  ·  LumaCue " + tag,
+                               "Скачать обновление" if proceed else None, proceed)
         if release:
-            ttk.Label(header,text=f"Установлена {updater.VERSION}   ·   {release[2]/1048576:.1f} МБ",style="Hint.TLabel").pack(side="right")
-        body = ttk.Frame(win,padding=(20,0))
-        body.grid(row=1,column=0,sticky="nsew")
+            ttk.Label(body,text=f"Установлена {updater.VERSION}   ·   {release[2]/1048576:.1f} МБ",
+                      style="Hint.TLabel").pack(anchor="w",pady=(0,10))
         scroll = ttk.Scrollbar(body)
         scroll.pack(side="right",fill="y")
         view = tk.Text(body,wrap="word",background="#202228",foreground="#fff4e9",font=("Segoe UI",11),
@@ -315,22 +354,7 @@ class ControlRoom:
         view.pack(fill="both",expand=True)
         view.insert("1.0",description)
         view.configure(state="disabled")
-        bar = ttk.Frame(win,padding=14)
-        bar.grid(row=2,column=0,sticky="ew")
         self.button(bar,"Выпуск на GitHub",lambda:webbrowser.open(updater.HOME+"/releases/tag/"+tag))
-        accepted = False
-        def accept():
-            nonlocal accepted
-            accepted = True
-            win.destroy()
-        self.button(bar,"Позже" if proceed else "Закрыть",win.destroy)
-        if proceed:
-            self.button(bar,"Скачать обновление",accept,True)
-        win.bind("<Escape>",lambda event:win.destroy())
-        win.grab_set()
-        self.root.wait_window(win)
-        if proceed:
-            proceed(accepted)
 
     def check_update(self):
         if self.update_busy:
@@ -357,6 +381,9 @@ class ControlRoom:
                 self.root.after(0,finish,"Проверка прервана. " + str(exc))
 
         def preview(release):
+            if self.overlay is not None:
+                self.root.after(250,preview,release)
+                return
             self.about()
             self.release.set("Доступна " + release[0])
             def decide(accepted):
@@ -376,13 +403,22 @@ class ControlRoom:
                 self.root.after(0,finish,"Обновление прервано. " + str(exc))
 
         def confirm(release,target,staged):
+            if self.overlay is not None:
+                self.root.after(250,confirm,release,target,staged)
+                return
             self.show()
-            if not messagebox.askyesno("LumaCue",f"Установить {release[0]} и перезапустить LumaCue? Панель Tearin закроется. Несохранённые изменения будут потеряны.",parent=self.root):
+            body, _ = self.popup("Установить " + release[0] + "?", "Установить и перезапустить",
+                                 lambda accepted:install(accepted,target,staged,release[3]))
+            ttk.Label(body,text="LumaCue перезапустится. Панель Tearin закроется. Несохранённые изменения будут потеряны.",
+                      wraplength=480).pack(anchor="w",pady=12)
+
+        def install(accepted,target,staged,digest):
+            if not accepted:
                 staged.unlink(missing_ok=True)
                 finish("Установка отменена")
                 return
             try:
-                updater.install(self.resources / "edge" / "Upgrade.exe",target,staged,release[3])
+                updater.install(self.resources / "edge" / "Upgrade.exe",target,staged,digest)
                 self.root.quit()
             except OSError as exc:
                 staged.unlink(missing_ok=True)

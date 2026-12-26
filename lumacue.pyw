@@ -17,14 +17,14 @@ from winrt.windows.media.control import GlobalSystemMediaTransportControlsSessio
 
 from desktop_panel import DesktopPanels
 from song_requests import SongRequests
-from preferences import Profile
+from preferences import Profile, prepare_data
 from media_catalog import MediaCatalog
 from control_room import ControlRoom
-from updater import VERSION
+from updater import VERSION, clean_helpers
 
 BASE = Path(sys.executable if getattr(sys, "frozen", False) else __file__).resolve().parent
 RESOURCES = Path(getattr(sys, "_MEIPASS", BASE))
-profile = Profile(BASE / "settings.ini")
+profile = Profile(BASE / "LumaCue.data" / "settings.ini")
 media = MediaCatalog()
 requests = SongRequests(GlobalSystemMediaTransportControlsSessionManager)
 app = Flask("lumacue", static_folder=None)
@@ -99,7 +99,7 @@ def main():
     root = tk.Tk()
     root.withdraw()
     try:
-        profile.read()
+        prepare_data(BASE, Path(sys.executable) if getattr(sys, "frozen", False) else None)
         server = profile.read()["SERVER"]
         port = server.getint("port")
         address = f"http://127.0.0.1:{port}/widget"
@@ -129,6 +129,7 @@ def main():
     if "--tray" not in sys.argv:
         ui.show()
     try:
+        root.after(6000, clean_helpers)
         root.mainloop()
     finally:
         requests.stop.set()
@@ -147,5 +148,10 @@ if __name__ == "__main__":
     try:
         main()
     except Exception:
-        (BASE / "lumacue-error.log").write_text(traceback.format_exc(), encoding="utf-8")
-        ctypes.windll.user32.MessageBoxW(0, "Ошибка запуска. Подробности в lumacue-error.log", "LumaCue", 16)
+        log = profile.path.parent / "lumacue-error.log"
+        try:
+            log.write_text(traceback.format_exc(), encoding="utf-8")
+            detail = str(log)
+        except OSError:
+            detail = traceback.format_exc()
+        ctypes.windll.user32.MessageBoxW(0, "Ошибка запуска.\n" + detail, "LumaCue", 16)

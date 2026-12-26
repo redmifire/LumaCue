@@ -4,6 +4,9 @@ import os
 from pathlib import Path
 import tempfile
 import threading
+import time
+import re
+import ctypes
 from PIL import ImageFont
 
 THEMES = {"album-art":"Обложка", "cassette":"Кассета", "matte-dark":"Матовая",
@@ -30,6 +33,44 @@ def defaults():
     cfg = configparser.ConfigParser(interpolation=None)
     cfg.read_dict(SECTIONS)
     return cfg
+
+
+def prepare_data(folder, executable=None):
+    """Keep portable data together. Run only after acquiring the desktop mutex."""
+    data = folder / "LumaCue.data"
+    data.mkdir(exist_ok=True)
+    if os.name == "nt":
+        kernel = ctypes.windll.kernel32
+        attributes = kernel.GetFileAttributesW(str(data))
+        if attributes != -1 and not attributes & 2:
+            kernel.SetFileAttributesW(str(data), attributes | 2)
+
+    old = folder / "settings.ini"
+    settings = data / old.name
+    if old.is_file() and not settings.exists():
+        legacy = configparser.ConfigParser(interpolation=None)
+        legacy.read(old, encoding="utf-8-sig")
+        if legacy.has_section("WIDGET") or legacy.has_section("SERVER"):
+            old.rename(settings)
+    fonts = folder / "fonts"
+    if settings.exists() and not old.exists() and fonts.is_dir() and not (data / "fonts").exists():
+        fonts.rename(data / "fonts")
+    for name in ("lumacue-error.log", executable.name + ".bak" if executable else None):
+        if name and (folder / name).is_file() and not (data / name).exists():
+            try:
+                (folder / name).rename(data / name)
+            except OSError:
+                pass
+
+    # Only expired download files created with our NamedTemporaryFile pattern.
+    cutoff = time.time() - 86400
+    for path in folder.glob(".lumacue-????????.tmp"):
+        if re.fullmatch(r"\.lumacue-[a-z0-9_]{8}\.tmp", path.name):
+            try:
+                if path.is_file() and not path.is_symlink() and path.stat().st_mtime < cutoff:
+                    path.unlink()
+            except OSError:
+                pass
 
 
 class Profile:

@@ -42,6 +42,13 @@ class ReleaseTest(unittest.TestCase):
             updater.download(release, self.folder)
         self.assertEqual(list(Path(self.folder).iterdir()), [])
 
+    def test_notes_before_download(self):
+        self.meta["body"] = "## Что нового\r\n- **Проверка** [версии](https://example.org)"
+        release = self.check_release()
+        self.assertEqual(release[4], "Что нового\n• Проверка версии")
+        self.assertEqual(self.fetch.call_count, 1)
+        self.assertTrue(updater.notes(None))
+
     def test_release(self):
         self.assertIsNone(self.check_release("2.0.0"))
         self.assertIsNone(self.check_release("2.0.1"))

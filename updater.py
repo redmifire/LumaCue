@@ -11,7 +11,7 @@ from pathlib import Path
 from urllib.request import Request, urlopen
 from urllib.error import HTTPError, URLError
 
-VERSION = "1.4.5"
+VERSION = "1.4.6"
 REPO = "redmifire/LumaCue"
 HOME = "https://github.com/" + REPO
 LATEST = "https://api.github.com/repos/" + REPO + "/releases/latest"
@@ -42,6 +42,15 @@ def open_release(resource, timeout):
                          "затем открой «История версий» для ручной загрузки.") from error
 
 
+def notes(body):
+    """Show plain text only. Keep all navigation on our own release page."""
+    text = (body or "").replace("\r","").strip()[:16000]
+    text = re.sub(r"\[([^\]\n]+)\]\([^)\n]+\)",r"\1",text)
+    text = re.sub(r"(?m)^#{1,6} +","",text)
+    text = re.sub(r"(?m)^[-*] +","• ",text)
+    return text.replace("**","").replace("`","") or "Автор не добавил описание к этому выпуску."
+
+
 def latest(current=VERSION):
     req = Request(LATEST, headers={"User-Agent": "LumaCue/" + current})
     try:
@@ -62,12 +71,12 @@ def latest(current=VERSION):
                 or not re.fullmatch(r"sha256:[a-f0-9]{64}", digest)
                 or not 0 < asset["size"] <= 209715200):
             raise ValueError("Не удалось проверить данные выпуска.")
-        return tag, asset["browser_download_url"], asset["size"], digest[7:]
+        return tag, asset["browser_download_url"], asset["size"], digest[7:], notes(release.get("body"))
     raise ValueError("В выпуске отсутствует LumaCue.exe.")
 
 
 def download(release, folder):
-    tag, url, size, expected = release
+    tag, url, size, expected = release[:4]
     digest = hashlib.sha256()
     path = None
     try:

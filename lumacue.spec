@@ -1,7 +1,7 @@
 from pathlib import Path
 
 edge = Path('build/edge')
-resources = [('now-playing-lyrics.html', '.'), ('LICENSE', 'licenses')]
+resources = [('CHANGELOG.md', '.'), ('now-playing-lyrics.html', '.'), ('LICENSE', 'licenses')]
 for pattern in ('*.dll','*.ico','LICENSE.txt','NOTICE.txt','Upgrade.exe','Tray.exe','LumaCue.Panel.exe'):
     resources.extend((str(file), 'edge') for file in sorted(edge.glob(pattern)))
 resources.append((str(edge / 'THIRD_PARTY.txt'), 'licenses'))

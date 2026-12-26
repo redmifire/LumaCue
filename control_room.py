@@ -266,6 +266,7 @@ class ControlRoom:
         bar = ttk.Frame(tab)
         bar.pack(anchor="w",pady=10)
         self.update = self.button(bar,"Обновить",self.check_update,True)
+        self.button(bar,"Что нового",self.whats_new)
         self.button(bar,"История версий",lambda:webbrowser.open(updater.HOME + "/releases"))
         ttk.Label(tab,textvariable=self.release,style="Hint.TLabel",wraplength=620).pack(anchor="w",pady=(0,20))
         label("Открытый исходный код   ·   MIT", "Heading.TLabel")
@@ -277,6 +278,59 @@ class ControlRoom:
         label("Профиль и шрифты", "Heading.TLabel")
         label(str(self.profile.path.parent),"Hint.TLabel")
         self.button(tab,"Открыть папку",lambda:os.startfile(self.profile.path.parent))
+
+    def whats_new(self, release=None, proceed=None):
+        tag = release[0] if release else "v" + updater.VERSION
+        if release:
+            description = release[4]
+        else:
+            history = self.resources / "CHANGELOG.md"
+            if not history.exists():
+                history = Path(__file__).with_name("CHANGELOG.md")
+            try:
+                entry = history.read_text(encoding="utf-8").split("## [" + updater.VERSION + "]",1)[1]
+                description = updater.notes(entry.split("\n",1)[1].split("\n## [",1)[0])
+            except (OSError,IndexError):
+                description = "Открой описание версии на GitHub."
+
+        win = tk.Toplevel(self.root)
+        win.title("Что нового · LumaCue " + tag)
+        win.transient(self.root)
+        win.geometry("620x430")
+        win.minsize(470,320)
+        win.columnconfigure(0,weight=1)
+        win.rowconfigure(1,weight=1)
+        header = ttk.Frame(win,padding=(20,15))
+        header.grid(row=0,column=0,sticky="ew")
+        ttk.Label(header,text="LumaCue  " + tag,style="Heading.TLabel").pack(side="left")
+        if release:
+            ttk.Label(header,text=f"Установлена {updater.VERSION}   ·   {release[2]/1048576:.1f} МБ",style="Hint.TLabel").pack(side="right")
+        body = ttk.Frame(win,padding=(20,0))
+        body.grid(row=1,column=0,sticky="nsew")
+        scroll = ttk.Scrollbar(body)
+        scroll.pack(side="right",fill="y")
+        view = tk.Text(body,wrap="word",background="#202228",foreground="#fff4e9",font=("Segoe UI",11),
+                       padx=14,pady=12,spacing3=5,relief="flat",yscrollcommand=scroll.set)
+        scroll.configure(command=view.yview)
+        view.pack(fill="both",expand=True)
+        view.insert("1.0",description)
+        view.configure(state="disabled")
+        bar = ttk.Frame(win,padding=14)
+        bar.grid(row=2,column=0,sticky="ew")
+        self.button(bar,"Выпуск на GitHub",lambda:webbrowser.open(updater.HOME+"/releases/tag/"+tag))
+        accepted = False
+        def accept():
+            nonlocal accepted
+            accepted = True
+            win.destroy()
+        self.button(bar,"Позже" if proceed else "Закрыть",win.destroy)
+        if proceed:
+            self.button(bar,"Скачать обновление",accept,True)
+        win.bind("<Escape>",lambda event:win.destroy())
+        win.grab_set()
+        self.root.wait_window(win)
+        if proceed:
+            proceed(accepted)
 
     def check_update(self):
         if self.update_busy:
@@ -298,8 +352,24 @@ class ControlRoom:
                 if not getattr(sys,"frozen",False):
                     self.root.after(0,finish,"Доступна " + release[0] + ". Для обновления открой «История версий».")
                     return
+                self.root.after(0,preview,release)
+            except Exception as exc:
+                self.root.after(0,finish,"Проверка прервана. " + str(exc))
+
+        def preview(release):
+            self.about()
+            self.release.set("Доступна " + release[0])
+            def decide(accepted):
+                if accepted:
+                    self.release.set("Загружаю и проверяю " + release[0] + "…")
+                    threading.Thread(target=download,args=(release,),daemon=True).start()
+                else:
+                    finish("Обновление отложено · доступна " + release[0])
+            self.whats_new(release,decide)
+
+        def download(release):
+            try:
                 target = Path(sys.executable)
-                self.root.after(0,self.release.set,"Загружаю и проверяю " + release[0] + "…")
                 staged = updater.download(release,target.parent)
                 self.root.after(0,confirm,release,target,staged)
             except Exception as exc:

@@ -3,13 +3,15 @@ import hashlib
 import json
 import os
 import re
+import ssl
 import subprocess
+import certifi
 import tempfile
 from pathlib import Path
 from urllib.request import Request, urlopen
-from urllib.error import HTTPError
+from urllib.error import HTTPError, URLError
 
-VERSION = "1.4.1"
+VERSION = "1.4.2"
 REPO = "redmifire/LumaCue"
 HOME = "https://github.com/" + REPO
 LATEST = "https://api.github.com/repos/" + REPO + "/releases/latest"
@@ -21,10 +23,29 @@ def version(tag):
     return tuple(map(int, tag.lstrip("v").split(".")))
 
 
+def open_release(resource, timeout):
+    try:
+        return urlopen(resource, timeout=timeout)
+    except URLError as error:
+        if not isinstance(error.reason, ssl.SSLCertVerificationError):
+            raise
+
+    # A stale Windows trust chain can choose an expired intermediate.
+    # Retry with an independent trust store, keeping hostname and expiry checks.
+    context = ssl.create_default_context(cafile=certifi.where())
+    try:
+        return urlopen(resource, timeout=timeout, context=context)
+    except URLError as error:
+        if not isinstance(error.reason, ssl.SSLCertVerificationError):
+            raise
+        raise ValueError("Не удалось проверить сертификат GitHub. Проверь дату и время Windows, "
+                         "затем открой «История версий» для ручной загрузки.") from error
+
+
 def latest(current=VERSION):
     req = Request(LATEST, headers={"User-Agent": "LumaCue/" + current})
     try:
-        with urlopen(req, timeout=12) as response:
+        with open_release(req, timeout=12) as response:
             release = json.loads(response.read(2_000_000))
     except HTTPError as exc:
         if exc.code == 404:
@@ -52,7 +73,7 @@ def download(release, folder):
     try:
         with tempfile.NamedTemporaryFile(dir=folder, prefix=".lumacue-", suffix=".tmp", delete=False) as out:
             path = Path(out.name)
-            with urlopen(url, timeout=30) as response:
+            with open_release(url, timeout=30) as response:
                 if not response.geturl().startswith("https://"):
                     raise ValueError("Небезопасный адрес загрузки")
                 while chunk := response.read(256 * 1024):

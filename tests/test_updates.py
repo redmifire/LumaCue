@@ -20,6 +20,28 @@ class ReleaseTest(unittest.TestCase):
         self.fetch.return_value = BytesIO(json.dumps(self.meta).encode())
         return updater.latest(version)
 
+    def test_expired_chain_uses_verified_fallback_for_both_requests(self):
+        import ssl
+        error = updater.URLError(ssl.SSLCertVerificationError("certificate has expired"))
+        asset = BytesIO(self.payload)
+        asset.geturl = lambda: self.asset["browser_download_url"]
+        self.fetch.side_effect = [error, BytesIO(json.dumps(self.meta).encode()), error, asset]
+        release = updater.latest("1.4.0")
+        self.assertEqual(updater.download(release, self.folder).read_bytes(), self.payload)
+        for index in (1, 3):
+            ctx = self.fetch.call_args_list[index].kwargs["context"]
+            self.assertTrue(ctx.check_hostname)
+            self.assertEqual(ctx.verify_mode, ssl.CERT_REQUIRED)
+            self.assertGreater(ctx.cert_store_stats()["x509_ca"], 0)
+
+    def test_repeated_certificate_error_stops_install(self):
+        import ssl
+        release = self.check_release()
+        self.fetch.side_effect = updater.URLError(ssl.SSLCertVerificationError("expired"))
+        with self.assertRaisesRegex(ValueError, "Windows"):
+            updater.download(release, self.folder)
+        self.assertEqual(list(Path(self.folder).iterdir()), [])
+
     def test_release(self):
         self.assertIsNone(self.check_release("2.0.0"))
         self.assertIsNone(self.check_release("2.0.1"))

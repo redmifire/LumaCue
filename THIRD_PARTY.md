@@ -8,6 +8,7 @@ MIT в [LICENSE](LICENSE) применяется к собственному к�
 | [PyWinRT](https://github.com/pywinrt/pywinrt) | Доступ к Windows Media Control | MIT |
 | [Flask](https://github.com/pallets/flask), Werkzeug, Jinja, Click, ItsDangerous, MarkupSafe, Blinker | Сервер виджета | BSD |
 | [Flask-CORS](docs/Flask-Cors-LICENSE.txt) | Доступ к виджету | MIT |
+| [Certifi](https://github.com/certifi/python-certifi) | Корневые сертификаты Mozilla для проверки обновлений | MPL 2.0 |
 | [Pillow](https://github.com/python-pillow/Pillow) | Иконка и шрифты | MIT-CMU и лицензии включённых библиотек |
 | [Microsoft WebView2 SDK](https://www.nuget.org/packages/Microsoft.Web.WebView2/) | Панель и предпросмотр | LICENSE.txt и NOTICE.txt из пакета Microsoft |
 | [PyInstaller](https://pyinstaller.org/en/stable/license.html) | Сборка | GPL с исключением для собранных приложений |

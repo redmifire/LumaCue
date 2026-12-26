@@ -46,13 +46,14 @@ function selector(node) {
 
 function fieldNode(field, mapping = fields) {
   if (!mapping[field]) return null;
-  const nodes = [...document.querySelectorAll(mapping[field])];
-  return nodes.find(n => n.getClientRects().length && getComputedStyle(n).visibility !== "hidden");
+  for (const node of document.querySelectorAll(mapping[field])) {
+    if (node.getClientRects().length && getComputedStyle(node).visibility !== "hidden") return node;
+  }
+  return null;
 }
 
-function read(field, mapping = fields) {
+function read(field, mapping = fields, node = fieldNode(field, mapping)) {
   if (field === "control") return playbackControl(mapping)?.localName || "";
-  const node = fieldNode(field, mapping);
   if (!node) return "";
   if (field === "cover") return imageUrl(node);
   const value = node.innerText.trim().replace(/\s+/g," ").slice(0,256);
@@ -69,7 +70,7 @@ function imageUrl(node) {
   return getComputedStyle(node).backgroundImage.match(/url\("(https:\/\/[^"]+)"\)/)?.[1] || "";
 }
 
-function requestCover(title, player) {
+function requestCover(title, player, titleNode, next) {
   const selected = read("cover");
   if (selected) return selected;
   const metadata = navigator.mediaSession?.metadata;
@@ -78,12 +79,12 @@ function requestCover(title, player) {
     if (art) return art.src;
   }
   if (player?.poster?.startsWith("https://")) return player.poster;
-  const next = fieldNode("waiting");
-  let box = fieldNode("title");
+  let box = titleNode;
   for (let depth = 0; box && box !== document.body && depth < 5; depth++, box = box.parentElement) {
     if (next && box.contains(next)) break;
     const background = box.querySelector('[class*="cover" i], [class*="artwork" i], [class*="poster" i]');
-    if (background && imageUrl(background)) return imageUrl(background);
+    const url = background && imageUrl(background);
+    if (url) return url;
     const covers = [...box.querySelectorAll("img")].filter(img =>
       img.clientWidth >= 40 && img.clientHeight >= 40 &&
       !/avatar|profile|аватар/i.test(img.className + " " + img.alt + " " + img.src) &&
@@ -145,9 +146,11 @@ function readPlayback(result) {
 }
 function snapshot() {
   const user = read("user");
-  const queue = read("waiting");
+  const next = fieldNode("waiting");
+  const queue = read("waiting", fields, next);
   const waiting = !!queue && !/^(?:очередь пуста|нет (?:заказов|треков|реквестов)|пусто|empty queue|queue is empty|[-—]+)[.!]?$/i.test(queue);
-  const result = {user, title:user ? read("title") : "", waiting};
+  const titleNode = user ? fieldNode("title") : null;
+  const result = {user, title:read("title", fields, titleNode), waiting};
   const key = JSON.stringify([user, result.title]);
   if (key !== lastRequest) {
     lastRequest = key;
@@ -178,7 +181,7 @@ function snapshot() {
     if (!result.artist && metadata?.title && result.title.toLowerCase().includes(metadata.title.toLowerCase()))
       result.artist = metadata.artist;
     if (!result.artist) {
-      let box = fieldNode("title")?.parentElement;
+      let box = titleNode?.parentElement;
       for (let i = 0; box && box !== document.body && i < 3; i++, box = box.parentElement) {
         const names = box.querySelectorAll('[class*="artist" i], [class*="performer" i], [data-artist]');
         if (names.length === 1 && names[0].innerText?.trim()) {
@@ -191,7 +194,7 @@ function snapshot() {
       const parts = result.title.match(/^(.+?)\s+[-–—]\s+(.+)$/);
       if (parts) [, result.artist, result.title] = parts;
     }
-    const cover = requestCover(result.title, player);
+    const cover = requestCover(result.title, player, titleNode, next);
     if (cover && cover.length <= 2048) result.cover = cover;
   }
   return result;

@@ -199,7 +199,8 @@ class ControlRoom:
         status = ttk.Label(bot,style="Hint.TLabel")
         status.grid(row=8,column=0,columnspan=2,sticky="w",pady=8)
         def refresh():
-            status.configure(text=self.bot.status)
+            if self.root.state() == "normal" and status.cget("text") != self.bot.status:
+                status.configure(text=self.bot.status)
             self.root.after(1000,refresh)
         refresh()
         self.info = self.page("Информация")

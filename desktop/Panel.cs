@@ -67,10 +67,8 @@ class PanelWindow : Form {
             Controls.Add(site);
         }
         Shown += Start;
-        if (preview == null) {
-            VisibleChanged += UpdateBackground;
-            Resize += UpdateBackground;
-        }
+        VisibleChanged += UpdateBackground;
+        Resize += UpdateBackground;
         timer.Tick += Poll;
         FormClosing += (sender, e) => {
             if (preview == null && e.CloseReason == CloseReason.UserClosing) {
@@ -78,6 +76,12 @@ class PanelWindow : Form {
                 Hide();
             }
         };
+    }
+    protected override void SetVisibleCore(bool visible) {
+        // Once the parent is hidden WinForms can skip the child's VisibleChanged.
+        // Notify WebView2 first so the renderer stops producing frames.
+        if (!visible && browser != null && !browser.IsDisposed) browser.Visible = false;
+        base.SetVisibleCore(visible);
     }
     void UpdateBackground(object sender, EventArgs e) {
         bool hidden = !Visible || WindowState == FormWindowState.Minimized;
@@ -182,7 +186,8 @@ class PanelWindow : Form {
                 heartbeat.Restart();
                 active = true;
                 output.WriteLine(data);
-                state.Text = "Подключено  ·  окно можно закрыть";
+                const string connected = "Подключено  ·  окно можно закрыть";
+                if (state.Text != connected) state.Text = connected;
             }
         } catch { state.Text = "Нет связи с панелью"; }
         finally { busy = false; }

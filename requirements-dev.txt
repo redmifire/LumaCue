@@ -1,0 +1,16 @@
+-r requirements.txt
+pyinstaller==6.22.3
+psutil==7.2.2
+altgraph==0.17.5
+blinker==1.9.0
+click==8.5.1
+itsdangerous==2.2.0
+jinja2==3.1.6
+markupsafe==3.0.4
+packaging==26.4
+pefile==2024.8.26
+pywin32-ctypes==0.2.3
+pyinstaller-hooks-contrib==2026.11
+typing-extensions==4.16.0
+werkzeug==3.1.9
+setuptools==84.2.1

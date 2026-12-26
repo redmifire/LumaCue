@@ -1,0 +1,42 @@
+<!doctype html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<title>Tearin Bridge</title>
+<style>
+*{box-sizing:border-box}body{width:356px;margin:0;padding:20px;background:#151517;color:#faf6f0;font:14px/1.45 "Segoe UI",sans-serif}
+header,section,label{display:flex;align-items:center;gap:10px}header{font-weight:650;font-size:17px}
+svg{border-radius:10px;background:#fbc5a7;padding:6px}small{margin-left:auto;color:#b6b3b0;font-size:12px}
+h1{font-size:21px;line-height:1.2;margin:20px 0 8px;letter-spacing:-.4px}
+p{margin:0 0 14px;color:#c3bdb9}label{justify-content:space-between;font-size:13px;font-weight:600;margin:12px 0 6px}
+input,button{width:100%;border:1px solid #444247;border-radius:10px;padding:11px 12px;color:inherit;background:#222225;font:inherit}
+input:focus,button:focus-visible{outline:2px solid #fbc5a7;outline-offset:1px}
+button{cursor:pointer;font-weight:600;margin-top:8px}button:hover{background:#353538}
+button:disabled{opacity:.55;cursor:progress}button.primary{color:#281b13;background:#fbc5a7;border-color:transparent}
+.primary:hover{background:#ffdbc8}summary{cursor:pointer;color:#c6c1bd;font-size:13px}
+details{margin:12px 0}#state{display:block;color:#ffbe97;overflow-wrap:anywhere;margin:10px 0 0}
+#state.ok{color:#87dbac}dl{padding:10px 14px;background:#212124;border-radius:12px;margin:12px 0}
+dt{font-size:12px;color:#aaa5a1;margin-top:3px}dd{margin:2px 0 10px;overflow-wrap:anywhere}dd:last-child{margin-bottom:3px}
+[hidden]{display:none!important}
+</style>
+</head>
+<body>
+<header><svg width="32" height="32" viewBox="0 0 20 20" fill="none" stroke="#241911" stroke-width="2.4" stroke-linecap="round"><path d="M2 9v2M6 5v10M10 2v16M14 7v6M18 9v2"/></svg>Tearin Bridge<small>SMTC Lyrics</small></header>
+<h1 id="heading">Подключение</h1>
+<p id="help">Откройте очередь в панели Tearin Bot.</p>
+<output id="state" role="status"></output>
+<button id="open" hidden>Открыть Tearin Bot ↗</button>
+<main hidden>
+<dl hidden><dt>Заказчик</dt><dd id="nick"></dd><dt>Трек</dt><dd id="song"></dd><dt>Очередь</dt><dd id="queue"></dd></dl>
+<details id="settings"><summary>Ключ и порт приложения</summary>
+<label for="key">Ключ из вкладки «05 TWITCH»</label>
+<input id="key" type="password" placeholder="Вставьте ключ бота" autocomplete="off">
+<details><summary>Изменить порт · по умолчанию 5000</summary>
+<label for="port">Порт</label><input id="port" type="number" min="1" max="65535" value="5000"></details>
+</details>
+<button id="start" class="primary">Настроить на странице →</button>
+<button id="edit" hidden>Выбрать поля заново</button>
+</main>
+<button id="stop" hidden>Отключить и вернуть музыку</button>
+<script src="popup.js"></script>
+</body></html>

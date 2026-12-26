@@ -1,0 +1,14 @@
+{
+  "manifest_version": 3,
+  "name": "LumaCue · Tearin Bridge",
+  "description": "Передаёт ник, название и наличие очереди с выбранной панели Tearin Bot на этот ПК.",
+  "version": "2.0.0",
+  "permissions": ["storage", "activeTab"],
+  "host_permissions": ["http://127.0.0.1/*"],
+  "action": {"default_popup": "popup.html"},
+  "background": {"service_worker": "worker.js"},
+  "content_scripts": [{
+    "matches": ["https://tearin-bot.ru/*"],
+    "js": ["panel.js"]
+  }]
+}

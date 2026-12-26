@@ -1,0 +1,260 @@
+// Use the widget's real layout, font endpoint and poller with simulated SMTC data.
+(async () => {
+  function check(condition, message) {
+    if (!condition) throw new Error(message);
+  }
+  await panelTests;
+  await loadServerConfig();
+  await document.fonts.ready;
+  for (let i = 0; !customFace && i < 100; i++) {
+    await new Promise(resolve => setTimeout(resolve, 10));
+  }
+  check(customFace?.status === "loaded", "font did not load");
+  check(getComputedStyle(els.artist).fontFamily.includes("WidgetFont"), "font not applied");
+  CONFIG.font = "Inter";
+  CONFIG.fontUrl = null;
+  await applyFont();
+  check(!customFace && !document.fonts.size, "custom font not released");
+
+  const swatch = document.createElement("canvas");
+  swatch.width = swatch.height = 40;
+  const ctx = swatch.getContext("2d");
+  ctx.fillStyle = "#111";
+  ctx.fillRect(0,0,40,40);
+  check(!coverColor(swatch), "monochrome fallback");
+  ctx.fillStyle = "#ff4020";
+  ctx.fillRect(0,0,20,20);
+  state.lastThumb = swatch.toDataURL();
+  updateCover();
+  await els.coverBg.decode();
+  await new Promise(resolve => setTimeout(resolve, 50));
+  const accent = () => document.documentElement.style.getPropertyValue("--accent");
+  check(accent().startsWith("rgb(255,") && accent() === coverColor(swatch), "cover accent");
+  CONFIG.autoAccent = false;
+  applyVisualConfig();
+  check(accent() === CONFIG.accentColor, "manual override");
+  CONFIG.autoAccent = true;
+  state.lastThumb = "";
+  updateCover();
+  check(accent() === CONFIG.accentColor, "missing cover");
+  renderLyricsLines("plain", ["test"]);
+  const size = element => parseFloat(getComputedStyle(element).fontSize);
+  const titleSize = size(els.titleTrack), lineSize = size(state.lineEls[0]);
+  const frame = document.createElement("iframe");
+  frame.style.cssText = "position:fixed;left:0;top:0;border:0";
+  document.body.append(frame);
+  const doc = frame.contentDocument;
+  doc.head.append(document.querySelector("style").cloneNode(true));
+  doc.body.append(els.cardAnim.cloneNode(true));
+  const savedConfig = {...CONFIG};
+  CONFIG.tilt = CONFIG.sway = false;
+  for (const [width, height] of [[512,512],[1000,1000],[1280,720],[1920,1080],[3840,2160]]) {
+    frame.width = width;
+    frame.height = height;
+    void frame.offsetHeight;
+    sizeCard(frame.contentWindow);
+    const side = doc.querySelector(".card").clientWidth;
+    check(side === Math.round(height - 2 * Math.min(34,height*.06)), "card dimensions " + height + " got " + side);
+    for (const [selector, ratio] of [[".title-track",.06],[".lyric-line",.068],[".artist",.045],[".requester",.04]]) {
+      check(Math.abs(size(doc.querySelector(selector)) - side*ratio) < .1, selector + " at " + height);
+    }
+  }
+  CONFIG.tilt = CONFIG.sway = true;
+  const wrap = doc.querySelector(".card-wrap");
+  for (const [width,height] of [[1000,1000],[600,900],[1920,1080],[3840,2160]]) {
+    frame.width = width;
+    frame.height = height;
+    void frame.offsetHeight;
+    for (const intensity of [1,2.5]) {
+      CONFIG.swayIntensity = intensity;
+      sizeCard(frame.contentWindow);
+      for (let t=0; t<100; t+=.5) {
+        wrap.style.setProperty("--sway-transform",swayTransform(t,wrap.clientWidth));
+        const rect = wrap.getBoundingClientRect();
+        check(rect.left >= 0 && rect.top >= 0 && rect.right <= width && rect.bottom <= height,
+              "card clipped at " + width + " x " + height + " time " + t);
+      }
+    }
+  }
+  doc.body.classList.add("crew","theme-crew-dark");
+  frame.width = 1000;
+  frame.height = 400;
+  void frame.offsetHeight;
+  sizeCard(frame.contentWindow);
+  check(wrap.clientWidth > wrap.clientHeight * 3, "crew aspect ratio");
+  for (let t=0; t<100; t+=.5) {
+    wrap.style.setProperty("--sway-transform",swayTransform(t,wrap.clientWidth));
+    const r = wrap.getBoundingClientRect();
+    check(r.left >= 0 && r.top >= 0 && r.right <= 1000 && r.bottom <= 400, "crew motion");
+  }
+  Object.assign(CONFIG, savedConfig);
+  frame.remove();
+  CONFIG.titleScale = 1.4;
+  applyVisualConfig();
+  check(size(els.titleTrack) > titleSize && size(state.lineEls[0]) === lineSize, "title only");
+  CONFIG.lyricsScale = 0.7;
+  applyVisualConfig();
+  check(size(els.titleTrack) > titleSize && size(state.lineEls[0]) < lineSize, "lyrics only");
+  CONFIG.titleScale = CONFIG.fontScale = CONFIG.lyricsScale = 3;
+  els.requester.hidden = false;
+  els.requester.textContent = "Заказал @Test";
+  state.lineEls[0].textContent = "Проверка длинной строки при максимальном увеличении текста";
+  applyVisualConfig();
+  updateLyricScroll(0);
+  check(els.lyricsWrap.offsetHeight > 0 && state.lineEls[0].offsetHeight <= els.lyricsWrap.offsetHeight*.75, "fit large lyrics");
+  check(els.lyricsWrap.offsetTop >= els.requester.offsetTop + els.requester.offsetHeight, "requester overlap");
+  check(els.lyricsWrap.offsetTop + els.lyricsWrap.offsetHeight <= els.meta.offsetTop, "metadata overlap");
+  CONFIG.titleScale = CONFIG.fontScale = CONFIG.lyricsScale = 1;
+  applyVisualConfig();
+  renderLyricsLines("plain", ["Previous", "Очень длинная строка для проверки переноса слов в карточке", "X".repeat(90), "End"]);
+  for (const index of [1, 2, 0]) {
+    updateLyricScroll(index);
+    centerLyrics(index, true);
+    const mid = els.lyricsWrap.clientHeight / 2;
+    const shift = new DOMMatrix(getComputedStyle(els.lyricsTrack).transform).m42;
+    check(state.lineEls[index].classList.contains("in-frame"), "missing current line");
+    for (const line of state.lineEls.filter(el => el.classList.contains("in-frame"))) {
+      const top = mid + shift + line.offsetTop;
+      check(top >= 0 && top + line.offsetHeight <= 2 * mid, "partial neighbour");
+      check(line.scrollWidth <= els.lyricsWrap.clientWidth, "horizontal lyric overflow");
+    }
+  }
+  renderLyricsLines("plain", ["test"]);
+  els.requester.hidden = true;
+  CONFIG.titleScale = CONFIG.fontScale = CONFIG.lyricsScale = 1;
+  els.titleTrack.textContent = "Test";
+  els.artist.textContent = "Artist";
+  els.requester.hidden = false;
+  els.clock.textContent = "1:23 / 3:21";
+  for (const theme of ["Crew Dark","Crew Light"]) {
+    CONFIG.theme = theme;
+    CONFIG.titleScale = CONFIG.fontScale = 1.6;
+    CONFIG.lyricsScale = 1.36;
+    applyVisualConfig();
+    check(els.meta.scrollHeight <= els.meta.clientHeight + 1, "crew metadata clipped");
+    const art = els.coverPlaceholder;
+    check(art.offsetWidth > 0 && art.offsetLeft + art.offsetWidth < els.meta.offsetLeft,"cover and metadata");
+    check(els.meta.offsetTop + els.meta.offsetHeight <= els.lyricsWrap.offsetTop, "crew lyrics position");
+    check(els.progressBar.offsetTop > els.lyricsWrap.offsetTop && els.clock.offsetTop > els.progressBar.offsetTop, "crew progress");
+    check(els.clock.offsetTop + els.clock.offsetHeight < els.card.clientHeight, "crew time clipped");
+    check(els.card.clientWidth > 3*els.card.clientHeight, "crew layout");
+  }
+  CONFIG.theme = "cassette";
+  applyVisualConfig();
+  const tape = els.card.querySelector(".tape");
+  check(tape.clientWidth > els.card.clientWidth*.55 && tape.querySelectorAll(".reel").length === 2, "cassette reels");
+  check(els.meta.offsetTop + els.meta.offsetHeight <= tape.offsetTop, "cassette title overlaps reels");
+  check(tape.offsetTop + tape.offsetHeight <= els.lyricsWrap.offsetTop, "cassette text overlaps reels");
+  check(els.card.clientWidth / els.card.clientHeight > 1.57 && els.card.clientWidth / els.card.clientHeight < 1.61, "cassette aspect");
+  check(els.clock.offsetTop + els.clock.offsetHeight <= els.card.clientHeight, "cassette time");
+  CONFIG.theme = savedConfig.theme;
+  CONFIG.titleScale = CONFIG.fontScale = CONFIG.lyricsScale = 1;
+  els.requester.hidden = true;
+  applyVisualConfig();
+  check(!document.body.classList.contains("crew") && getComputedStyle(els.clock).display==="none","theme reset");
+
+  let now = Date.now();
+  Date.now = () => now;
+  window.requestAnimationFrame = () => {};
+  const session = {
+    source_app_id: "test",
+    playback_info: { PlaybackStatus: 4 },
+    media_properties: { Title: "A" },
+    timeline_properties: {},
+  };
+  window.fetch = async url => {
+    check(url === API_URL, "unexpected fetch");
+    return { ok: true, json: async () => ({ sessions: [session] }) };
+  };
+  for (const title of ["A", "B", "C", "D"]) {
+    lyricsCache.set(JSON.stringify(["test", "", title, "", 0]), {
+      mode: "synced", plainLines: [],
+      syncedLines: [10000, 20000, 50000, 80000].map(timeMs => ({ timeMs, text: title + timeMs })),
+    });
+  }
+  async function poll(title, position, stamp, duration = 100000) {
+    session.media_properties.Title = title;
+    session.timeline_properties = {
+      Position: position, EndTime: duration, LastUpdatedTime: stamp ? new Date(stamp).toISOString() : null,
+    };
+    await pollSmtc();
+    animationLoop(performance.now());
+  }
+  const previous = now;
+  await poll("A", 99000, previous);
+  CONFIG.theme = "cassette";
+  applyVisualConfig();
+  animationLoop(performance.now());
+  const reel = els.card.querySelector(".reel");
+  check(getComputedStyle(reel).animationPlayState === "running", "reel movement");
+  check(parseFloat(els.card.style.getPropertyValue("--takeup")) > 35, "reel progress");
+  CONFIG.theme = savedConfig.theme;
+  applyVisualConfig();
+  check(state.activeIndex === 3, "initial mid-track sync");
+  now += 1000;
+  await poll("B", 99000, previous);
+  check(state.activeIndex === -1 && els.progressFill.style.transform === "scaleX(0)", "old progress");
+  check(new DOMMatrix(getComputedStyle(els.lyricsTrack).transform).m42 === 0, "old translation");
+  check(document.querySelectorAll(".outgoing").length === 1, "missing fade");
+  const key = state.trackKey;
+  now += 750;
+  await poll("B", 100000, now, 100000);
+  check(state.activeIndex === -1, "old end reported again");
+  now += 750;
+  await poll("B", 0, previous - 200000, 120000);
+  check(state.trackKey === key && state.activeIndex === -1, "late duration or stale timestamp");
+  now += 8000;
+  await poll("B", 0, previous - 200000, 120000);
+  check(currentPosition(now) === 9500 && state.activeIndex === -1, "intro clock");
+  now += 500;
+  await poll("B", 10000, now, 120000);
+  check(state.activeIndex === 0, "first line");
+  await poll("B", 65000, now, 120000);
+  check(state.activeIndex === 2, "seek");
+  session.playback_info.PlaybackStatus = 5;
+  await poll("B", 65000, now, 120000);
+  now += 5000;
+  check(currentPosition(now) === 65000, "pause");
+  session.playback_info.PlaybackStatus = 4;
+  await poll("C", 0, null);
+  await poll("D", 0, null);
+  check(document.querySelectorAll(".outgoing").length === 1, "stacked transitions");
+  now += 3000;
+  await poll("D", 0, null);
+  check(currentPosition(now) === 3000, "no timestamp");
+  document.querySelector(".outgoing").getAnimations()[0].finish();
+  await new Promise(resolve => setTimeout(resolve, 100));
+  check(!document.querySelector(".outgoing"), "fade not removed");
+  const request = { ...session, requester: "Тест", request_id: "17" };
+  lyricsCache.set(JSON.stringify(["17", state.trackKey]), lyricsCache.get(state.trackKey));
+  window.fetch = async () => ({ ok: true, json: async () => ({ sessions: [], song_request: request }) });
+  await pollSmtc();
+  check(!els.requester.hidden && els.requester.textContent.includes("@Тест"), "missing requester");
+  await els.coverBg.decode();
+  check(els.coverBg.naturalWidth === 640, "missing request fallback");
+  request.media_properties = {...session.media_properties, Thumbnail:swatch.toDataURL()};
+  await pollSmtc();
+  await els.coverBg.decode();
+  check(els.coverBg.naturalWidth === 40, "late request cover");
+  request.media_properties.Thumbnail = "data:image/png;base64,AAAA";
+  await pollSmtc();
+  await new Promise(resolve => setTimeout(resolve, 100));
+  await pollSmtc();
+  await els.coverBg.decode();
+  check(els.coverBg.naturalWidth === 640, "broken request cover");
+  CONFIG.showWhilePaused = true;
+  request.playback_info = {PlaybackStatus: 5};
+  await pollSmtc();
+  check(!isCurrentlyVisible, "paused request visible");
+  request.playback_info.PlaybackStatus = 4;
+  await pollSmtc();
+  check(isCurrentlyVisible, "resumed request hidden");
+  const paused = {...session, playback_info:{PlaybackStatus:5}};
+  check(!pickSession({sessions:[paused], request_idle:true}), "streamer flashed between requests");
+  check(pickSession({sessions:[paused]}) === paused, "normal pause preference lost");
+  window.fetch = async () => ({ ok: true, json: async () => ({ sessions: [session] }) });
+  await pollSmtc();
+  check(els.requester.hidden, "requester after queue");
+  document.body.removeAttribute("class");
+  document.body.textContent = "PASS";
+})().catch(error => { document.body.textContent = error.stack; });

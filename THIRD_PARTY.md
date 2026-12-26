@@ -1,0 +1,23 @@
+# Лицензии и происхождение
+
+MIT в [LICENSE](LICENSE) применяется к собственному коду LumaCue. У компонентов Windows и библиотек свои условия. При публикации своей сборки приложи их уведомления.
+
+| Компонент | Назначение | Условия |
+| --- | --- | --- |
+| [CPython](https://docs.python.org/3/license.html), Tcl/Tk | Среда исполнения и интерфейс | PSF и лицензии Tcl/Tk |
+| [PyWinRT](https://github.com/pywinrt/pywinrt) | Доступ к Windows Media Control | MIT |
+| [Flask](https://github.com/pallets/flask), Werkzeug, Jinja, Click, ItsDangerous, MarkupSafe, Blinker | Сервер виджета | BSD |
+| [Flask-CORS](docs/Flask-Cors-LICENSE.txt) | Доступ к виджету | MIT |
+| [Pillow](https://github.com/python-pillow/Pillow) | Иконка и шрифты | MIT-CMU и лицензии включённых библиотек |
+| [Microsoft WebView2 SDK](https://www.nuget.org/packages/Microsoft.Web.WebView2/) | Панель и предпросмотр | LICENSE.txt и NOTICE.txt из пакета Microsoft |
+| [PyInstaller](https://pyinstaller.org/en/stable/license.html) | Сборка | GPL с исключением для собранных приложений |
+
+Точные версии приведены в [requirements.txt](requirements.txt) и [requirements-dev.txt](requirements-dev.txt). Скрипт notices.py собирает тексты лицензий в build/edge/THIRD_PARTY.txt. Они входят в EXE и прилагаются к выпуску. Версию SDK и SHA-256 пакета можно проверить в [build_panel.py](build_panel.py).
+
+## История проекта
+
+В старых локальных версиях использовалась основа [smtc-bridge от nutty](https://github.com/nuttylmao/smtc-bridge). Для публичной версии 1.4.0 слой доступа к Windows, локальный сервер, настройки и запуск реализованы заново. В репозитории сохранён формат обмена данными для OBS. Старые сборки и код исходного моста исключены из дистрибутива.
+
+## Сервисы
+
+LumaCue обращается к Windows Media Control, Tearin Bot, Nightbot, LRCLIB и GitHub. Названия сервисов и товарные знаки принадлежат их владельцам. MIT распространяется на вклад авторов проекта. Условия использования сервисов, музыки, текстов, обложек и шрифтов определяют их правообладатели.

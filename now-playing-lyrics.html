@@ -1,0 +1,1665 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>LumaCue · OBS</title>
+  <style>
+    :root {
+      --card-radius: 16px;
+      --dim-opacity: 0.42;
+      --lyrics-opacity: 0.92;
+      --accent: #dfc1ae;
+      --artist-color: #d6b29c;
+      --text-primary: #fff8f2;
+      --font-scale: 1;
+      --text-align: left;
+      --max-card-width: 100%;
+      --tilt-transform: perspective(900px) rotateY(14deg) rotateX(3deg) rotateZ(-1.6deg);
+      --sway-transform: translate3d(0, 0, 0);
+      --card-shadow: -12px 16px 52px rgba(0, 0, 0, 0.62);
+      --show-transform: translate3d(0, 28px, 0) scale(0.97);
+      --hide-transform: translate3d(0, 28px, 0) scale(0.97);
+      --font-family: "Inter", "Segoe UI", system-ui, -apple-system, sans-serif;
+    }
+
+    * {
+      box-sizing: border-box;
+      margin: 0;
+      padding: 0;
+    }
+
+    html, body {
+      width: 100%;
+      height: 100%;
+      overflow: hidden;
+      background: transparent;
+      font-family: var(--font-family);
+      color: var(--text-primary);
+      user-select: none;
+    }
+
+    body {
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      padding: var(--safe-inset, min(34px, 6vmin));
+    }
+
+    body.align-to-top {
+      align-items: flex-start;
+    }
+
+    body.align-to-center {
+      align-items: center;
+    }
+
+    body.align-to-bottom {
+      align-items: flex-end;
+    }
+
+    /* Outer wrapper handles show/hide entrance & exit animation */
+    .card-anim {
+      position: relative;
+      width: min(100%, calc(100vh - 2 * var(--safe-inset, min(34px, 6vmin))), var(--max-card-width));
+      height: auto;
+      aspect-ratio: 1 / 1;
+      max-height: 100%;
+      opacity: 0;
+      transform: var(--show-transform);
+      transition: opacity 0.42s ease, transform 0.46s cubic-bezier(0.22, 1, 0.36, 1);
+      will-change: opacity, transform;
+    }
+
+    .card-anim.visible {
+      opacity: 1;
+      transform: translate3d(0, 0, 0) scale(1);
+    }
+
+    .card-anim.hiding {
+      opacity: 0;
+      transform: var(--hide-transform);
+    }
+
+    /* Middle wrapper handles 3D tilt, suspended 3D sway, and contour shadow */
+    .card-wrap {
+      position: relative;
+      width: 100%;
+      height: 100%;
+      transform: var(--tilt-transform) var(--sway-transform);
+      border-radius: var(--card-radius);
+      box-shadow: var(--card-shadow);
+      will-change: transform;
+    }
+
+    .card {
+      display: grid;
+      grid-template-columns: minmax(0, 1fr);
+      grid-template-rows: auto minmax(0, 1fr) auto;
+      --unit: 1vmin;
+      position: relative;
+      width: 100%;
+      height: 100%;
+      border-radius: var(--card-radius);
+      overflow: hidden;
+      clip-path: inset(0 round var(--card-radius));
+      background: #141418;
+    }
+
+    @supports (width: 1cqw) {
+      .card { container-type: inline-size; --unit: 1cqw; }
+    }
+
+    .card.outgoing {
+      position: absolute;
+      inset: 0;
+      z-index: 5;
+      pointer-events: none;
+    }
+
+    .outgoing .title-track {
+      animation: none;
+    }
+
+    /* Theme variants */
+    body.theme-matte-dark .card {
+      background: #1a1a1f;
+    }
+    body.theme-matte-dark .dim-overlay {
+      background: rgba(16, 16, 20, calc(var(--dim-opacity) + 0.2));
+    }
+
+    body.theme-minimal .card {
+      background: rgba(14, 14, 18, 0.65);
+    }
+
+    /* Full-bleed album cover */
+    .cover-bg {
+      position: absolute;
+      inset: 0;
+      width: 100%;
+      height: 100%;
+      border-radius: inherit;
+      object-fit: cover;
+      display: none;
+      z-index: 0;
+    }
+
+    .cover-bg.loaded {
+      display: block;
+    }
+
+    .cover-placeholder {
+      position: absolute;
+      inset: 0;
+      border-radius: inherit;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      font-size: calc(22 * var(--unit));
+      color: rgba(255, 255, 255, 0.14);
+      z-index: 0;
+    }
+
+    /* Slight overall dim + bottom readability gradient */
+    .dim-overlay {
+      position: absolute;
+      inset: 0;
+      border-radius: inherit;
+      z-index: 1;
+      background:
+        linear-gradient(
+          to bottom,
+          rgba(0, 0, 0, calc(var(--dim-opacity) * 0.65)) 0%,
+          rgba(0, 0, 0, calc(var(--dim-opacity) * 0.85)) 42%,
+          rgba(0, 0, 0, 0.52) 72%,
+          rgba(0, 0, 0, 0.84) 100%
+        );
+      pointer-events: none;
+    }
+
+    /* Synced lyrics overlaid directly on top of the dimmed cover */
+    .lyrics-wrap {
+      position: relative;
+      grid-row: 2;
+      margin: 6% 7% 1%;
+      z-index: 2;
+      overflow: hidden;
+      pointer-events: none;
+      opacity: var(--lyrics-opacity);
+      -webkit-mask-image: linear-gradient(
+        to bottom,
+        transparent 0%,
+        rgba(0, 0, 0, 0.9) 18%,
+        rgba(0, 0, 0, 1) 50%,
+        rgba(0, 0, 0, 0.9) 82%,
+        transparent 100%
+      );
+      mask-image: linear-gradient(
+        to bottom,
+        transparent 0%,
+        rgba(0, 0, 0, 0.9) 18%,
+        rgba(0, 0, 0, 1) 50%,
+        rgba(0, 0, 0, 0.9) 82%,
+        transparent 100%
+      );
+    }
+
+    .lyrics-wrap.hidden {
+      display: none;
+    }
+
+    .lyrics-track {
+      position: absolute;
+      left: 0;
+      right: 0;
+      top: 50%;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      text-align: center;
+      gap: calc(1.6 * var(--unit));
+      transform: translateY(0px);
+      transition: transform 0.5s cubic-bezier(0.22, 1, 0.36, 1);
+      will-change: transform;
+    }
+
+    .lyric-line {
+      opacity: 0;
+      min-width: 0;
+      overflow-wrap: anywhere;
+      font-size: calc(6.8 * var(--unit) * var(--lyrics-scale, 1));
+      font-weight: 700;
+      line-height: 1.24;
+      letter-spacing: -0.015em;
+      color: rgba(255, 255, 255, 0.34);
+      transform: scale(0.94);
+      text-shadow: 0 2px 10px rgba(0, 0, 0, 0.72);
+      transition: color 0.35s ease, transform 0.38s ease, opacity 0.35s ease;
+      max-width: 96%;
+      word-break: break-word;
+    }
+
+    .lyric-line.in-frame { opacity: 1; }
+
+    .lyric-line.near {
+      color: rgba(255, 255, 255, 0.56);
+    }
+
+    .lyric-line.active {
+      color: #ffffff;
+      transform: scale(1.03);
+      text-shadow: 0 2px 16px rgba(0, 0, 0, 0.9), 0 0 18px rgba(0, 0, 0, 0.45);
+    }
+
+    .requester {
+      position: relative;
+      grid-row: 1;
+      justify-self: start;
+      margin: 5% 0 0 6.5%;
+      max-width: 87%;
+      z-index: 3;
+      padding: .36em .8em;
+      border-radius: 2em;
+      background: rgba(15, 12, 18, .8);
+      color: var(--accent);
+      font-size: calc(4 * var(--unit) * var(--font-scale));
+      font-weight: 700;
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+
+    .requester:not([hidden]) ~ .lyrics-wrap { margin-top: 1%; }
+
+    /* Bottom metadata block */
+    .meta {
+      position: relative;
+      grid-row: 3;
+      min-height: calc(23 * var(--unit));
+      justify-content: flex-end;
+      z-index: 3;
+      padding: 0 6.5% 5.5%;
+      display: flex;
+      flex-direction: column;
+      gap: calc(.5 * var(--unit));
+      text-align: var(--text-align);
+      pointer-events: none;
+    }
+
+    .artist {
+      font-size: calc(4.5 * var(--unit) * var(--font-scale));
+      font-weight: 600;
+      color: var(--artist-color);
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      text-shadow: 0 1px 8px rgba(0, 0, 0, 0.85);
+      letter-spacing: 0.01em;
+    }
+
+    .title-viewport {
+      width: 100%;
+      overflow: hidden;
+      white-space: nowrap;
+    }
+
+    .title-viewport.is-scrolling {
+      -webkit-mask-image: linear-gradient(
+        to right,
+        transparent 0%,
+        #000 5%,
+        #000 92%,
+        transparent 100%
+      );
+      mask-image: linear-gradient(
+        to right,
+        transparent 0%,
+        #000 5%,
+        #000 92%,
+        transparent 100%
+      );
+    }
+
+    .title-track {
+      display: inline-block;
+      font-size: calc(6 * var(--unit) * var(--title-scale, 1));
+      font-weight: 700;
+      line-height: 1.2;
+      color: var(--text-primary);
+      text-shadow: 0 2px 10px rgba(0, 0, 0, 0.9);
+      will-change: transform;
+    }
+
+    .title-track.scrolling {
+      animation: marquee var(--marquee-duration, 10s) linear infinite;
+    }
+
+    @keyframes marquee {
+      0%, 16% {
+        transform: translateX(0);
+      }
+      84%, 100% {
+        transform: translateX(var(--marquee-distance, -50px));
+      }
+    }
+
+    /* Thin progress bar flush along the bottom edge */
+    .progress-bar {
+      position: absolute;
+      left: 0;
+      right: 0;
+      bottom: 0;
+      height: 3px;
+      border-radius: 0 0 var(--card-radius) var(--card-radius);
+      background: rgba(255, 246, 238, 0.14);
+      z-index: 4;
+      overflow: hidden;
+    }
+
+    .progress-bar.hidden {
+      display: none;
+    }
+
+    .progress-fill {
+      height: 100%;
+      width: 100%;
+      transform-origin: left center;
+      transform: scaleX(0);
+      background: linear-gradient(90deg, color-mix(in srgb, var(--accent) 72%, transparent), var(--accent));
+      box-shadow: 0 0 6px color-mix(in srgb, var(--accent) 45%, transparent);
+      will-change: transform;
+    }
+
+    .hidden-el {
+      display: none !important;
+    }
+    /* Horizontal player inspired by Crew Tuna's media panel. */
+    .crew .card-anim {
+      width: var(--crew-width);
+      aspect-ratio: 3.2;
+    }
+    .theme-crew-dark {
+      --panel: #171f29;
+      --ink: #f5f8fc;
+      --muted: #a7bbce;
+      --stroke: #46515e;
+      --signal: #35ad94;
+      --sky: #80d9ff;
+    }
+    .theme-crew-light {
+      --panel: #f6f9fc;
+      --ink: #152938;
+      --muted: #465f73;
+      --stroke: #c4ced7;
+      --signal: #05735a;
+      --sky: #005797;
+    }
+    .crew .card {
+      --bar-color: var(--cover-tone, var(--crew-accent, var(--signal)));
+      --label-color: var(--cover-tone, var(--crew-accent, var(--sky)));
+      background: var(--panel);
+      grid-template-columns: 25% minmax(0,1fr) auto;
+      grid-template-rows: minmax(0, 1fr) auto auto minmax(0, .45fr);
+      column-gap: calc(3.2 * var(--unit));
+      padding: 3%;
+      box-shadow: inset 0 0 0 max(1px, calc(.16 * var(--unit))) var(--stroke);
+    }
+    .crew .dim-overlay { display:none; }
+    .crew :is(.cover-bg,.cover-placeholder) {
+      position:relative;
+      grid-area:1 / 1 / -1 / 2;
+      align-self:center;
+      height:auto;
+      aspect-ratio:1;
+      border-radius:calc(1.7 * var(--unit));
+      background:var(--stroke);
+      font-size:calc(10 * var(--unit));
+      color:var(--panel);
+    }
+    .crew .card.no-cover { grid-template-columns:0 minmax(0,1fr) auto; padding-left:1%; }
+    .crew .meta {
+      grid-area:1 / 2 / 2 / 4;
+      min-height:0;
+      min-width:0;
+      padding:0;
+      justify-content:center;
+      gap:calc(.35 * var(--unit));
+    }
+    .crew .title-track,.crew .artist,.crew .lyric-line { text-shadow:none; }
+    .crew .title-track {
+      font-size:calc(4.05 * var(--unit) * min(1.6, var(--title-scale)));
+      color:var(--crew-title,var(--ink));
+    }
+    .crew .artist {
+      font-size:calc(2.85 * var(--unit) * min(1.4, var(--font-scale)));
+      color:var(--crew-artist,var(--muted));
+    }
+    .crew .lyrics-wrap {
+      grid-area:2 / 2 / 3 / 4;
+      height:calc(6.6 * var(--unit));
+      margin:0;
+      mask-image:none;
+      -webkit-mask-image:none;
+    }
+    .crew .lyrics-wrap:has(.lyrics-track:empty) { display:none; }
+    .crew .lyrics-track { align-items:flex-start; text-align:left; gap:calc(6.6 * var(--unit)); }
+    .crew .lyric-line { font-size:calc(2.7 * var(--unit) * var(--lyrics-scale)); color:transparent; }
+    .crew .lyric-line.active { color:var(--ink); transform:none; }
+    .crew .progress-bar {
+      position:relative;
+      grid-area:3 / 2 / 4 / 4;
+      height:calc(.85 * var(--unit));
+      margin:calc(1.1 * var(--unit)) 0;
+      border-radius:99px;
+      background:color-mix(in srgb,var(--stroke) 65%,transparent);
+    }
+    .crew .progress-fill { background:var(--bar-color); border-radius:inherit; }
+    .crew .requester, .crew .clock {
+      grid-row:4;
+      align-self:center;
+      margin:0;
+      padding:0;
+      background:none;
+      border-radius:0;
+      color:var(--label-color);
+      font-size:calc(2.35 * var(--unit) * min(1.6, var(--font-scale)));
+      max-width:100%;
+    }
+    .crew .requester { grid-column:2; }
+    .clock { display:none; }
+    .crew .clock {
+      grid-column:3;
+      display:block;
+      font:600 calc(2.35 * var(--unit)) "Segoe UI",sans-serif;
+      font-variant-numeric:tabular-nums;
+      color:var(--muted);
+      z-index:2;
+    }
+    .tape { display:none; }
+    .theme-cassette .requester {
+      margin:0;
+      padding:0;
+      background:none;
+      max-width:100%;
+      border-radius:0;
+    }
+    /* Compact cassette with two tape packs and six-tooth hubs. */
+    .theme-cassette .card-anim { width:var(--crew-width); aspect-ratio:1.59; }
+    .theme-cassette .card {
+      --paper:#f0e2bd;
+      --print:#272322;
+      --stripe:var(--crew-accent,#ec5433);
+      background:repeating-linear-gradient(0deg,#ffffff06 0 1px,transparent 1px 3px),#252528;
+      box-shadow:inset 0 0 0 calc(.48 * var(--unit)) #48484b,inset 0 0 0 calc(1 * var(--unit)) #171719;
+      grid-template-columns:17% minmax(0,1fr) auto;
+      grid-template-rows: 27% 38% 13% 8% 14%;
+      column-gap:3%;
+      padding:5% 7% 3%;
+    }
+    .theme-cassette .dim-overlay {
+      inset:5% 5% 19%;
+      background:linear-gradient(to bottom,var(--paper) 0 40%,var(--stripe) 40% 47%,
+        #ea933a 47% 54%,#efbd58 54% 61%,#308786 61% 68%,var(--paper) 68%);
+      border-radius:calc(1.6 * var(--unit));
+      box-shadow:0 0 0 calc(.5 * var(--unit)) #111;
+    }
+    .theme-cassette :is(.cover-bg,.cover-placeholder) {
+      position:absolute;
+      inset:7.8% auto auto 7.3%;
+      width:12.5%;
+      aspect-ratio:1;
+      height:auto;
+      border-radius:calc(.8 * var(--unit));
+      color:#fff;
+      background:#43372e;
+      z-index:2;
+      font-size:calc(6 * var(--unit));
+    }
+    .theme-cassette .meta {
+      grid-area:1 / 2 / 2 / 4;
+      justify-content:center;
+      min-width:0;
+      min-height:0;
+      padding:0;
+      gap:0;
+    }
+    .theme-cassette .no-cover .meta { grid-column:1 / 4; }
+    .theme-cassette :is(.title-track,.artist,.lyric-line) { color:var(--print); text-shadow:none; }
+    .theme-cassette .title-track {
+      font-size:calc(4.2 * var(--unit) * min(1.55,var(--title-scale)));
+      font-weight:850;
+      letter-spacing:-.025em;
+    }
+    .theme-cassette .artist {
+      font-size:calc(2.75 * var(--unit) * min(1.4,var(--font-scale)));
+      font-family:Consolas,monospace;
+    }
+    .theme-cassette .tape {
+      display:flex;
+      align-items:center;
+      justify-content:space-between;
+      grid-area:2 / 1 / 3 / 4;
+      place-self:center;
+      width:75%;
+      height:88%;
+      padding:0 3%;
+      background:#171719;
+      border-radius:99em;
+      box-shadow:0 0 0 calc(.52 * var(--unit)) #161519,inset 0 0 0 calc(.4 * var(--unit)) #575351;
+      z-index:2;
+    }
+    .reel {
+      width:23%;
+      aspect-ratio:1;
+      border-radius:50%;
+      background:radial-gradient(circle,#151415 0 32%,transparent 33% 44%,#e0dace 45% 58%,#544f4a 59% 62%,#292729 63%),
+        repeating-conic-gradient(#e0dace 0deg 16deg,#151415 16deg 60deg);
+      animation:wind 3.2s linear infinite paused;
+    }
+    .playing .reel { animation-play-state:running; }
+    @keyframes wind { to { transform:rotate(360deg); } }
+    @media (prefers-reduced-motion: reduce) { .playing .reel { animation:none; } }
+    .tape-glass {
+      width:46%;
+      height:55%;
+      border-radius:calc(.9 * var(--unit));
+      background:
+        repeating-linear-gradient(90deg,transparent 0 9%,#fff7 9% 10%) center / 100% 23% no-repeat,
+        radial-gradient(circle at 0% 50%,#442e22 var(--supply,36%),transparent calc(var(--supply,36%) + 1%)),
+        radial-gradient(circle at 100% 50%,#442e22 var(--takeup,10%),transparent calc(var(--takeup,10%) + 1%)),#77817f;
+      box-shadow:inset 0 0 calc(1.2 * var(--unit)) #000c;
+    }
+    .theme-cassette .lyrics-wrap {
+      grid-area:3 / 1 / 4 / 4;
+      margin:0;
+      mask:none;
+      -webkit-mask:none;
+      opacity:1;
+    }
+    .theme-cassette .lyrics-track { gap:calc(8 * var(--unit)); }
+    .theme-cassette .lyric-line { font-size:calc(2.95 * var(--unit) * var(--lyrics-scale)); transform:none; }
+    .theme-cassette .progress-bar {
+      position:relative;
+      grid-area:4 / 1 / 5 / 4;
+      align-self:center;
+      height:calc(.72 * var(--unit));
+      background:#19161840;
+      border-radius:4em;
+    }
+    .theme-cassette .progress-fill { background:var(--stripe); }
+    .theme-cassette .clock,.theme-cassette .requester {
+      grid-row:5;
+      align-self:end;
+      margin:0;
+      font:600 calc(2.6 * var(--unit)) Consolas,monospace;
+      color:var(--paper);
+      z-index:2;
+    }
+    .theme-cassette .clock { display:block; grid-column:3; }
+    .theme-cassette .requester { grid-column:1 / 3; }
+    .theme-cassette .card::after {
+      content:"";
+      position:absolute;
+      inset:0;
+      --screw:radial-gradient(circle,#131316 0 33%,#919193 35% 49%,#141416 52% 64%,transparent 66%);
+      background:var(--screw) 2% 3%,var(--screw) 98% 3%,var(--screw) 2% 97%,var(--screw) 98% 97%;
+      background-size:2.2% 3.5%;
+      background-repeat:no-repeat;
+      pointer-events:none;
+    }
+  </style>
+</head>
+<body>
+  <div class="card-anim" id="cardAnim">
+    <div class="card-wrap" id="cardWrap">
+      <div class="card">
+        <div class="tape" aria-hidden="true"><div class="reel"></div><div class="tape-glass"></div><div class="reel"></div></div>
+        <div class="cover-placeholder" id="coverPlaceholder">♪</div>
+        <img class="cover-bg" id="coverBg" alt="Album cover" referrerpolicy="no-referrer" />
+        <div class="dim-overlay"></div>
+        <div class="requester" id="requester" hidden></div>
+
+        <div class="lyrics-wrap" id="lyricsWrap">
+          <div class="lyrics-track" id="lyricsTrack"></div>
+        </div>
+
+        <div class="meta" id="meta">
+          <div class="artist" id="artist">—</div>
+          <div class="title-viewport" id="titleViewport">
+            <span class="title-track" id="titleTrack">Нет трека</span>
+          </div>
+        </div>
+
+        <div class="progress-bar" id="progressBar">
+          <div class="progress-fill" id="progressFill"></div>
+        </div>
+        <span class="clock" id="clock"></span>
+      </div>
+    </div>
+  </div>
+
+  <script>
+    const params = new URLSearchParams(window.location.search);
+    const isHttp = window.location.protocol === "http:" || window.location.protocol === "https:";
+
+    const CONFIG = {
+      host: params.get("host") || "127.0.0.1",
+      port: params.get("port") || "5000",
+      theme: params.get("theme") || "album-art",
+      includedApps: (params.get("source") || "")
+        .split(",")
+        .map((s) => s.trim().toLowerCase())
+        .filter(Boolean),
+      excludeSources: (params.get("exclude") || "")
+        .split(",")
+        .map((s) => s.trim().toLowerCase())
+        .filter(Boolean),
+      showWhilePaused: params.get("hidePaused") !== "1",
+      autoHide: params.get("autoHide") === "1",
+      displayDurationSec: Number(params.get("duration") || 5),
+      maxWidth: Number(params.get("maxWidth") || 0),
+      verticalAlignment: params.get("valign") || "align-to-center",
+      cornerRadius: Number(params.get("radius") ?? 16),
+      shadow: params.get("shadow") !== "0",
+      shadowOpacity: Number(params.get("shadowOpacity") ?? 0.62),
+      shadowBlur: Number(params.get("shadowBlur") ?? 26),
+      tilt: params.get("tilt") !== "0",
+      rotateY: Number(params.get("rotateY") ?? 14),
+      rotateX: Number(params.get("rotateX") ?? 3),
+      rotateZ: Number(params.get("rotateZ") ?? -1.6),
+      sway: params.get("sway") !== "0",
+      swayIntensity: Number(params.get("swayIntensity") ?? 1.0),
+      swaySpeed: Number(params.get("swaySpeed") ?? 1.0),
+      showAnimation: params.get("showAnim") || "slide-in-from-bottom",
+      hideAnimation: params.get("hideAnim") || "slide-out-bottom",
+      dimOpacity: Number(params.get("dim") ?? 0.42),
+      showArt: params.get("showArt") !== "0",
+      showProgress: params.get("showProgress") !== "0",
+      font: params.get("font") || "Inter",
+      fontUrl: null,
+      animDuration: 460,
+      fontScale: Number(params.get("fontScale") ?? 1.0),
+      titleScale: Number(params.get("titleScale") ?? params.get("fontScale") ?? 1),
+      lyricsScale: Number(params.get("lyricsScale") ?? params.get("fontScale") ?? 1),
+      autoAccent: params.get("autoAccent") === "1" || (!params.has("accent") && !params.has("artistColor") && !params.has("autoAccent")),
+      textAlign: params.get("align") || "left",
+      swapArtistTitle: params.get("swap") === "1",
+      showTitle: params.get("showTitle") !== "0",
+      showArtist: params.get("showArtist") !== "0",
+      useCustomColors: params.get("customColors") !== "0",
+      textColor: params.get("textColor") || "#fff8f2",
+      accentColor: params.get("accent") || "#dfc1ae",
+      artistColor: params.get("artistColor") || "#d6b29c",
+      showLyrics: params.get("showLyrics") !== "0",
+      lyricsOpacity: Number(params.get("opacity") ?? 0.92),
+      lyricsOffsetMs: Number(params.get("offset") ?? 0),
+      pollIntervalMs: 750,
+    };
+
+    const API_BASE =
+      params.get("host") || params.get("port") || !isHttp
+        ? `http://${CONFIG.host}:${CONFIG.port}`
+        : window.location.origin;
+    const API_URL = `${API_BASE}/now-playing?covers=url`;
+
+    const els = {
+      cardAnim: document.getElementById("cardAnim"),
+      cardWrap: document.getElementById("cardWrap"),
+      card: document.querySelector(".card"),
+      coverBg: document.getElementById("coverBg"),
+      coverPlaceholder: document.getElementById("coverPlaceholder"),
+      lyricsWrap: document.getElementById("lyricsWrap"),
+      lyricsTrack: document.getElementById("lyricsTrack"),
+      meta: document.getElementById("meta"),
+      artist: document.getElementById("artist"),
+      requester: document.getElementById("requester"),
+      titleViewport: document.getElementById("titleViewport"),
+      titleTrack: document.getElementById("titleTrack"),
+      progressBar: document.getElementById("progressBar"),
+      progressFill: document.getElementById("progressFill"),
+      clock: document.getElementById("clock"),
+    };
+
+    let lastConfigJson = "";
+    let autoHideTimer = null;
+    let isCurrentlyVisible = false;
+
+    function animTransform(name) {
+      switch (name) {
+        case "fade-in":
+        case "fade-out":
+          return "translate3d(0, 0, 0) scale(1)";
+        case "slide-in-from-top":
+        case "slide-out-top":
+          return "translate3d(0, -34px, 0) scale(0.98)";
+        case "slide-in-from-bottom":
+        case "slide-out-bottom":
+          return "translate3d(0, 34px, 0) scale(0.98)";
+        case "slide-in-from-left":
+        case "slide-out-left":
+          return "translate3d(-38px, 0, 0) scale(0.98)";
+        case "slide-in-from-right":
+        case "slide-out-right":
+          return "translate3d(38px, 0, 0) scale(0.98)";
+        case "scale":
+          return "translate3d(0, 0, 0) scale(0.93)";
+        default:
+          return "translate3d(0, 0, 0) scale(1)";
+      }
+    }
+
+    let fontKey = "";
+    let customFace = null;
+
+    async function applyFont() {
+      const key = JSON.stringify([CONFIG.font, CONFIG.fontUrl]);
+      if (key === fontKey) return;
+      fontKey = key;
+      let family = CONFIG.font.trim() || "Inter";
+      let face = null;
+      if (CONFIG.fontUrl) {
+        try {
+          face = await new FontFace("WidgetFont", `url("${API_BASE}${CONFIG.fontUrl}")`,
+                                    { weight: "100 900" }).load();
+          family = face.family;
+        } catch (error) {
+          console.warn("Не удалось загрузить шрифт", error);
+          family = "Inter";
+        }
+      }
+      if (key !== fontKey) return;
+      if (customFace) document.fonts.delete(customFace);
+      customFace = face;
+      if (face) document.fonts.add(face);
+      document.documentElement.style.setProperty("--font-family",
+        `${JSON.stringify(family)}, "Inter", "Segoe UI", system-ui, -apple-system, sans-serif`);
+      refreshTextLayout();
+    }
+
+    function refreshTextLayout() {
+      updateTitleMarquee();
+      for (const line of state.lineEls) line.style.removeProperty("font-size");
+      centerLyrics(state.activeIndex, true);
+    }
+
+    const swayRange = { y: 3.4, x: 2.2, z: 1.4, lift: 0.01 };
+    const perspectiveRatio = 2;
+
+    function tiltMatrix() {
+      const m = new DOMMatrix();
+      return CONFIG.tilt ? m.rotateSelf(0, CONFIG.rotateY, 0)
+        .rotateSelf(CONFIG.rotateX, 0, 0).rotateSelf(0, 0, CONFIG.rotateZ) : m;
+    }
+
+    // Project the four corners in units of card width. Reserve one fixed margin
+    // for the full motion so that the layout never changes during an animation.
+    function motionExtent(aspect = 1) {
+      const tilt = tiltMatrix();
+      const k = CONFIG.sway ? Math.max(0, CONFIG.swayIntensity) : 0;
+      const steps = k ? 4 : 0;
+      const angle = i => steps ? (2*i/steps - 1)*k : 0;
+      // Between grid points a corner moves at most radius * sum of angle errors.
+      const error = steps ? Math.SQRT1_2 * Math.PI / 180 * k *
+        (swayRange.x + swayRange.y + swayRange.z) / steps : 0;
+      let horizontal = 0.5, vertical = 0.5 / aspect;
+      for (let i=0; i<=steps; i++) {
+        for (let j=0; j<=steps; j++) {
+          for (let l=0; l<=steps; l++) {
+            const pose = tilt.rotate(0,angle(i)*swayRange.y,0)
+              .rotateSelf(angle(j)*swayRange.x,0,0).rotateSelf(0,0,angle(l)*swayRange.z);
+            for (const x of [-0.5,0.5]) for (const y of [-0.5/aspect,0.5/aspect]) {
+              const p = pose.transformPoint({x,y});
+              for (const lift of [-k*swayRange.lift,k*swayRange.lift]) {
+                const depth = p.z + tilt.m23*lift;
+                const projection = 1 / (1 - (depth + error)/perspectiveRatio);
+                horizontal = Math.max(horizontal, (Math.abs(p.x + tilt.m21*lift) + error)*projection);
+                vertical = Math.max(vertical, (Math.abs(p.y + tilt.m22*lift) + error)*projection);
+              }
+            }
+          }
+        }
+      }
+      return {horizontal, vertical};
+    }
+
+    function sizeCard(view) {
+      const root = view.document.documentElement.style;
+      const side = Math.min(view.innerWidth, view.innerHeight);
+      const edge = Math.min(34, side * .06);
+      const available = Math.max(1, side - 2 * edge);
+      const body = view.document.body;
+      const aspect = body.classList.contains("crew") ? 3.2 :
+                     body.classList.contains("theme-cassette") ? 1.59 : 1;
+      const {horizontal,vertical} = motionExtent(aspect);
+      const width = Math.min(CONFIG.maxWidth > 0 ? CONFIG.maxWidth : Infinity,
+        aspect > 1 ? (view.innerWidth - 2*edge)/(2*horizontal) : available/(2*Math.max(horizontal,vertical)),
+        (view.innerHeight - 2*edge)/(2*vertical));
+      root.setProperty("--crew-width", width + "px");
+      const inset = aspect > 1 ? edge + width*(vertical - .5/aspect) : (side - width)/2;
+      root.setProperty("--safe-inset", inset + "px");
+      root.setProperty("--tilt-transform", `perspective(${Math.max(1, width * perspectiveRatio)}px) ${tiltMatrix()}`);
+    }
+
+    function fitCard() {
+      sizeCard(window);
+      configureSway();
+      refreshTextLayout();
+    }
+
+    function applyVisualConfig() {
+      const root = document.documentElement.style;
+      root.setProperty("--card-radius", `${Math.max(0, CONFIG.cornerRadius)}px`);
+      root.setProperty("--dim-opacity", String(CONFIG.dimOpacity));
+      root.setProperty("--lyrics-opacity", String(CONFIG.lyricsOpacity));
+      const scale = value => String(Math.max(0.35, Math.min(3, value || 1)));
+      root.setProperty("--font-scale", scale(CONFIG.fontScale));
+      root.setProperty("--title-scale", scale(CONFIG.titleScale));
+      root.setProperty("--lyrics-scale", scale(CONFIG.lyricsScale));
+      root.setProperty("--text-align", CONFIG.textAlign || "left");
+      root.setProperty("--max-card-width", CONFIG.maxWidth > 0 ? `${CONFIG.maxWidth}px` : "100%");
+
+      if (CONFIG.useCustomColors) {
+        root.setProperty("--text-primary", CONFIG.textColor || "#fff8f2");
+      } else {
+        root.setProperty("--text-primary", "#fff8f2");
+      }
+
+      applyFont();
+
+      document.body.classList.remove("align-to-top", "align-to-center", "align-to-bottom");
+      document.body.classList.add(CONFIG.verticalAlignment || "align-to-center");
+
+      const theme = (CONFIG.theme || "album-art").trim().toLowerCase().replace(/\s+/g, "-");
+      document.body.classList.remove("theme-album-art", "theme-matte-dark", "theme-minimal",
+                                     "theme-crew-dark", "theme-crew-light", "theme-cassette");
+      document.body.classList.toggle("crew", theme === "crew-dark" || theme === "crew-light");
+      document.body.classList.add("theme-" + theme);
+      els.card.classList.toggle("no-cover", !CONFIG.showArt);
+
+      root.setProperty("--show-transform", animTransform(CONFIG.showAnimation));
+      root.setProperty("--hide-transform", animTransform(CONFIG.hideAnimation));
+
+      if (CONFIG.shadow && CONFIG.shadowOpacity > 0) {
+        root.setProperty(
+          "--card-shadow",
+          `-12px 16px ${2 * Math.max(0, CONFIG.shadowBlur)}px rgba(0, 0, 0, ${CONFIG.shadowOpacity})`
+        );
+      } else {
+        root.setProperty("--card-shadow", "none");
+      }
+
+      els.lyricsWrap.classList.toggle("hidden", !CONFIG.showLyrics);
+      els.progressBar.classList.toggle("hidden", !CONFIG.showProgress);
+      els.artist.classList.toggle("hidden-el", !CONFIG.showArtist);
+      els.titleViewport.classList.toggle("hidden-el", !CONFIG.showTitle);
+
+      if (CONFIG.swapArtistTitle) {
+        els.meta.appendChild(els.titleViewport);
+        els.meta.appendChild(els.artist);
+      } else {
+        els.meta.appendChild(els.artist);
+        els.meta.appendChild(els.titleViewport);
+      }
+
+      updateCover();
+
+      // Reset auto-hide flag if autoHide was turned off in settings
+      if (!CONFIG.autoHide) {
+        if (autoHideTimer) {
+          clearTimeout(autoHideTimer);
+          autoHideTimer = null;
+        }
+        state.autoHidden = false;
+      }
+
+      fitCard();
+      updateVisibility();
+    }
+
+    async function loadServerConfig() {
+      if (!isHttp) return;
+      try {
+        const res = await fetch(`${API_BASE}/config`);
+        if (!res.ok) return;
+        const rawText = await res.text();
+        if (rawText === lastConfigJson) return;
+        lastConfigJson = rawText;
+
+        const cfg = JSON.parse(rawText);
+        if (!params.has("theme") && cfg.theme !== undefined)
+          CONFIG.theme = String(cfg.theme);
+        if (!params.has("source") && cfg.source !== undefined)
+          CONFIG.includedApps = String(cfg.source)
+            .split(",")
+            .map((s) => s.trim().toLowerCase())
+            .filter(Boolean);
+        if (!params.has("exclude") && cfg.excludeSources !== undefined)
+          CONFIG.excludeSources = String(cfg.excludeSources)
+            .split(",")
+            .map((s) => s.trim().toLowerCase())
+            .filter(Boolean);
+        if (!params.has("hidePaused") && cfg.showWhilePaused !== undefined)
+          CONFIG.showWhilePaused = Boolean(cfg.showWhilePaused);
+        if (!params.has("autoHide") && cfg.autoHide !== undefined)
+          CONFIG.autoHide = Boolean(cfg.autoHide);
+        if (!params.has("duration") && cfg.displayDuration !== undefined)
+          CONFIG.displayDurationSec = Number(cfg.displayDuration);
+        if (!params.has("maxWidth") && cfg.maxWidth !== undefined)
+          CONFIG.maxWidth = Number(cfg.maxWidth);
+        if (!params.has("valign") && cfg.verticalAlignment !== undefined)
+          CONFIG.verticalAlignment = String(cfg.verticalAlignment);
+        if (!params.has("radius") && cfg.cornerRadius !== undefined)
+          CONFIG.cornerRadius = Number(cfg.cornerRadius);
+        if (!params.has("shadow") && cfg.shadow !== undefined)
+          CONFIG.shadow = Boolean(cfg.shadow);
+        if (!params.has("shadowOpacity") && cfg.shadowOpacity !== undefined)
+          CONFIG.shadowOpacity = Number(cfg.shadowOpacity);
+        if (!params.has("shadowBlur") && cfg.shadowBlur !== undefined)
+          CONFIG.shadowBlur = Number(cfg.shadowBlur);
+        if (!params.has("tilt") && cfg.tilt !== undefined)
+          CONFIG.tilt = Boolean(cfg.tilt);
+        if (!params.has("rotateY") && cfg.rotateY !== undefined)
+          CONFIG.rotateY = Number(cfg.rotateY);
+        if (!params.has("rotateX") && cfg.rotateX !== undefined)
+          CONFIG.rotateX = Number(cfg.rotateX);
+        if (!params.has("rotateZ") && cfg.rotateZ !== undefined)
+          CONFIG.rotateZ = Number(cfg.rotateZ);
+        if (!params.has("sway") && cfg.sway !== undefined)
+          CONFIG.sway = Boolean(cfg.sway);
+        if (!params.has("swayIntensity") && cfg.swayIntensity !== undefined)
+          CONFIG.swayIntensity = Number(cfg.swayIntensity);
+        if (!params.has("swaySpeed") && cfg.swaySpeed !== undefined)
+          CONFIG.swaySpeed = Number(cfg.swaySpeed);
+        if (!params.has("showAnim") && cfg.showAnimation !== undefined)
+          CONFIG.showAnimation = String(cfg.showAnimation);
+        if (!params.has("hideAnim") && cfg.hideAnimation !== undefined)
+          CONFIG.hideAnimation = String(cfg.hideAnimation);
+        if (!params.has("dim") && cfg.dim !== undefined)
+          CONFIG.dimOpacity = Number(cfg.dim);
+        if (!params.has("showArt") && cfg.showArt !== undefined)
+          CONFIG.showArt = Boolean(cfg.showArt);
+        if (!params.has("showProgress") && cfg.showProgress !== undefined)
+          CONFIG.showProgress = Boolean(cfg.showProgress);
+        if (cfg.animDuration !== undefined)
+          CONFIG.animDuration = Math.max(0, Number(cfg.animDuration));
+        if (!params.has("font") && cfg.font !== undefined) {
+          CONFIG.font = String(cfg.font);
+          CONFIG.fontUrl = cfg.fontUrl || null;
+        }
+        if (!params.has("fontScale") && cfg.fontScale !== undefined)
+          CONFIG.fontScale = Number(cfg.fontScale);
+        if (!params.has("titleScale") && !params.has("fontScale"))
+          CONFIG.titleScale = Number(cfg.titleScale ?? CONFIG.fontScale);
+        if (!params.has("lyricsScale") && !params.has("fontScale"))
+          CONFIG.lyricsScale = Number(cfg.lyricsScale ?? CONFIG.fontScale);
+        if (!params.has("autoAccent") && !params.has("accent") && !params.has("artistColor"))
+          CONFIG.autoAccent = cfg.autoAccent !== false;
+        if (!params.has("align") && cfg.textAlign !== undefined)
+          CONFIG.textAlign = String(cfg.textAlign);
+        if (!params.has("swap") && cfg.swapArtistTitle !== undefined)
+          CONFIG.swapArtistTitle = Boolean(cfg.swapArtistTitle);
+        if (!params.has("showTitle") && cfg.showTitle !== undefined)
+          CONFIG.showTitle = Boolean(cfg.showTitle);
+        if (!params.has("showArtist") && cfg.showArtist !== undefined)
+          CONFIG.showArtist = Boolean(cfg.showArtist);
+        if (!params.has("customColors") && cfg.useCustomColors !== undefined)
+          CONFIG.useCustomColors = Boolean(cfg.useCustomColors);
+        if (!params.has("textColor") && cfg.textColor)
+          CONFIG.textColor = String(cfg.textColor);
+        if (!params.has("accent") && cfg.accent)
+          CONFIG.accentColor = String(cfg.accent);
+        if (!params.has("artistColor") && cfg.artistColor)
+          CONFIG.artistColor = String(cfg.artistColor);
+        if (!params.has("showLyrics") && cfg.showLyrics !== undefined)
+          CONFIG.showLyrics = Boolean(cfg.showLyrics);
+        if (!params.has("opacity") && cfg.opacity !== undefined)
+          CONFIG.lyricsOpacity = Number(cfg.opacity);
+        if (!params.has("offset") && cfg.offset !== undefined)
+          CONFIG.lyricsOffsetMs = Number(cfg.offset);
+
+        applyVisualConfig();
+      } catch (_) {}
+    }
+
+    const lyricsCache = new Map();
+
+    const state = {
+      trackKey: null,
+      lastThumb: "",
+      durationMs: 0,
+      positionMs: 0,
+      lastUpdatedTs: 0,
+      sourceId: null,
+      switchedAt: 0,
+      waitingForStart: false,
+      lastSample: null,
+      playbackRate: 1,
+      isPlaying: false,
+      hasSession: false,
+      autoHidden: false,
+      lyricsMode: "none",
+      syncedLines: [],
+      plainLines: [],
+      lineEls: [],
+      activeIndex: -1,
+    };
+
+    function triggerAutoHide() {
+      if (autoHideTimer) clearTimeout(autoHideTimer);
+      state.autoHidden = false;
+      if (CONFIG.autoHide && CONFIG.displayDurationSec > 0) {
+        autoHideTimer = setTimeout(() => {
+          state.autoHidden = true;
+          updateVisibility();
+        }, CONFIG.displayDurationSec * 1000);
+      }
+    }
+
+    function updateVisibility() {
+      els.card.classList.toggle("playing", state.isPlaying && state.hasSession);
+      const shouldShow =
+        state.hasSession &&
+        (CONFIG.showWhilePaused || state.isPlaying) &&
+        (!els.requester.hidden || !(CONFIG.autoHide && state.autoHidden));
+
+      if (shouldShow === isCurrentlyVisible) return;
+      isCurrentlyVisible = shouldShow;
+      syncMotion();
+
+      if (shouldShow) {
+        els.cardAnim.classList.remove("hiding");
+        els.cardAnim.classList.add("visible");
+      } else {
+        els.cardAnim.classList.remove("visible");
+        els.cardAnim.classList.add("hiding");
+      }
+    }
+
+    function parsePythonIso(isoStr) {
+      if (!isoStr) return 0;
+      const normalized = String(isoStr).trim().replace(" ", "T");
+      const parsed = Date.parse(normalized);
+      return Number.isFinite(parsed) && parsed > 0 ? parsed : 0;
+    }
+
+    function cleanTitle(raw) {
+      return (raw || "")
+        .replace(/\s*[\(\[]?(official\s*(music\s*)?video|official\s*audio|lyric\s*video|lyrics?|mv|hd|4k|visualizer)[\)\]]?/gi, "")
+        .replace(/\s+/g, " ")
+        .trim();
+    }
+
+    function updateTitleMarquee() {
+      els.titleTrack.classList.remove("scrolling");
+      els.titleViewport.classList.remove("is-scrolling");
+      els.titleTrack.style.removeProperty("--marquee-distance");
+      els.titleTrack.style.removeProperty("--marquee-duration");
+
+      requestAnimationFrame(() => {
+        const overflow = els.titleTrack.scrollWidth - els.titleViewport.clientWidth;
+        if (overflow > 6) {
+          const unit = Math.max(1, els.card.clientWidth / 100);
+          const distance = -(overflow + 4 * unit);
+          const durationSec = Math.max(6, Math.min(35, overflow / (5 * unit) + 4));
+          els.titleTrack.style.setProperty("--marquee-distance", `${distance}px`);
+          els.titleTrack.style.setProperty("--marquee-duration", `${durationSec.toFixed(1)}s`);
+          els.titleTrack.classList.add("scrolling");
+          els.titleViewport.classList.add("is-scrolling");
+        }
+      });
+    }
+
+    function parseLrc(lrcText) {
+      const lines = [];
+      const regex = /\[(\d{1,2}):(\d{2})(?:\.(\d{1,3}))?\]/g;
+      for (const rawLine of lrcText.split(/\r?\n/)) {
+        const timestamps = [];
+        let match;
+        regex.lastIndex = 0;
+        while ((match = regex.exec(rawLine)) !== null) {
+          const min = Number(match[1]);
+          const sec = Number(match[2]);
+          const fracStr = match[3] || "0";
+          const fracMs = Number(fracStr.padEnd(3, "0").slice(0, 3));
+          timestamps.push(min * 60000 + sec * 1000 + fracMs);
+        }
+        const text = rawLine.replace(regex, "").trim();
+        if (timestamps.length > 0 && text) {
+          for (const timeMs of timestamps) {
+            lines.push({ timeMs, text });
+          }
+        }
+      }
+      lines.sort((a, b) => a.timeMs - b.timeMs);
+      return lines;
+    }
+
+    function renderLyricsLines(mode, lines) {
+      // Never interpolate from the previous song's last line, even on a cache hit.
+      els.lyricsTrack.style.transition = "none";
+      els.lyricsTrack.style.transform = "translateY(0px)";
+      els.lyricsTrack.innerHTML = "";
+      state.lineEls = [];
+      state.activeIndex = null;
+      state.lyricsMode = mode;
+
+      if (mode === "none" || lines.length === 0) return;
+
+      const frag = document.createDocumentFragment();
+      for (const item of lines) {
+        const div = document.createElement("div");
+        div.className = "lyric-line";
+        div.textContent = mode === "synced" ? item.text : item;
+        frag.appendChild(div);
+        state.lineEls.push(div);
+      }
+      els.lyricsTrack.appendChild(frag);
+      if (canAnimate()) {
+        els.lyricsTrack.animate([{ opacity: 0 }, { opacity: 1 }], CONFIG.animDuration);
+      }
+    }
+
+    async function fetchJson(url) {
+      const res = await fetch(url);
+      if (!res.ok) return null;
+      return res.json();
+    }
+
+    function pickBestSearchMatch(results, durationSec) {
+      if (!Array.isArray(results) || results.length === 0) return null;
+      const withSynced = results.filter((r) => r && r.syncedLyrics);
+      const pool = withSynced.length > 0 ? withSynced : results.filter((r) => r && r.plainLyrics);
+      if (pool.length === 0) return null;
+
+      if (durationSec > 0) {
+        pool.sort((a, b) => Math.abs((a.duration || 0) - durationSec) - Math.abs((b.duration || 0) - durationSec));
+      }
+      return pool[0];
+    }
+
+    async function loadLyrics(trackKey, title, artist, album, durationMs) {
+      if (lyricsCache.has(trackKey)) {
+        const cached = lyricsCache.get(trackKey);
+        if (state.trackKey !== trackKey) return;
+        state.syncedLines = cached.syncedLines;
+        state.plainLines = cached.plainLines;
+        renderLyricsLines(cached.mode, cached.mode === "synced" ? cached.syncedLines : cached.plainLines);
+        return;
+      }
+
+      const durationSec = durationMs > 0 ? Math.round(durationMs / 1000) : 0;
+      const cleanedTitle = cleanTitle(title);
+      const safeAlbum = album && album !== "Unknown" ? album : "";
+      let found = null;
+
+      try {
+        const getParams = new URLSearchParams({ track_name: title, artist_name: artist });
+        if (safeAlbum) getParams.set("album_name", safeAlbum);
+        if (durationSec > 0) getParams.set("duration", String(durationSec));
+        found = await fetchJson(`https://lrclib.net/api/get?${getParams.toString()}`);
+
+        if (!found || (!found.syncedLyrics && !found.plainLyrics)) {
+          const searchParams = new URLSearchParams({ track_name: cleanedTitle || title });
+          if (artist && artist !== "Unknown") searchParams.set("artist_name", artist);
+          const searchRes = await fetchJson(`https://lrclib.net/api/search?${searchParams.toString()}`);
+          found = pickBestSearchMatch(searchRes, durationSec);
+        }
+
+        if (!found || (!found.syncedLyrics && !found.plainLyrics)) {
+          const q = `${artist && artist !== "Unknown" ? artist + " " : ""}${cleanedTitle || title}`.trim();
+          if (q) {
+            const qRes = await fetchJson(`https://lrclib.net/api/search?q=${encodeURIComponent(q)}`);
+            found = pickBestSearchMatch(qRes, durationSec);
+          }
+        }
+      } catch (err) {
+        console.warn("Lyrics fetch failed:", err);
+      }
+
+      let result = { mode: "none", syncedLines: [], plainLines: [] };
+      if (found && found.syncedLyrics) {
+        const parsed = parseLrc(found.syncedLyrics);
+        if (parsed.length > 0) result = { mode: "synced", syncedLines: parsed, plainLines: [] };
+      }
+      if (result.mode === "none" && found && found.plainLyrics) {
+        const plain = found.plainLyrics.split(/\r?\n/).map((l) => l.trim()).filter(Boolean);
+        if (plain.length > 0) result = { mode: "plain", syncedLines: [], plainLines: plain };
+      }
+
+      lyricsCache.set(trackKey, result);
+      if (state.trackKey !== trackKey) return;
+      state.syncedLines = result.syncedLines;
+      state.plainLines = result.plainLines;
+      renderLyricsLines(result.mode, result.mode === "synced" ? result.syncedLines : result.plainLines);
+    }
+
+    function pickSession(data) {
+      if (data?.song_request) {
+        return Number(data.song_request.playback_info?.PlaybackStatus) === 4 ? data.song_request : null;
+      }
+      if (!data || !Array.isArray(data.sessions) || data.sessions.length === 0) return null;
+
+      let pool = data.sessions;
+      if (data.request_idle) pool = pool.filter(s => Number(s.playback_info?.PlaybackStatus) === 4);
+      if (CONFIG.excludeSources.length > 0) {
+        pool = pool.filter((s) => {
+          const id = (s.source_app_id || "").toLowerCase();
+          return !CONFIG.excludeSources.some((ex) => id.includes(ex));
+        });
+      }
+      if (pool.length === 0) return null;
+
+      // Preserve the order of the sources chosen in settings.
+      if (CONFIG.includedApps.length > 0) {
+        for (const inc of CONFIG.includedApps) {
+          const matched = pool.find((s) => (s.source_app_id || "").toLowerCase().includes(inc));
+          if (matched) return matched;
+        }
+        return null;
+      }
+
+      if (data.current_session_id) {
+        const current = pool.find((s) => s.source_app_id === data.current_session_id);
+        if (current) return current;
+      }
+
+      const playing = pool.find((s) => s.playback_info && Number(s.playback_info.PlaybackStatus) === 4);
+      return playing || pool[0];
+    }
+
+    function canAnimate() {
+      return CONFIG.animDuration > 0 && !window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+    }
+
+    function fadePreviousTrack() {
+      els.cardWrap.querySelector(".outgoing")?.remove();
+      if (!isCurrentlyVisible || !canAnimate()) return;
+      const old = els.card.cloneNode(true);
+      for (const prop of ["--accent", "--artist-color"])
+        old.style.setProperty(prop, getComputedStyle(els.card).getPropertyValue(prop));
+      old.classList.add("outgoing");
+      old.setAttribute("aria-hidden", "true");
+      old.querySelectorAll("[id]").forEach(el => el.removeAttribute("id"));
+      old.querySelector(".progress-bar").remove();
+      old.querySelector(".title-track").style.transform = getComputedStyle(els.titleTrack).transform;
+      old.querySelector(".lyrics-track").style.transform = getComputedStyle(els.lyricsTrack).transform;
+      els.cardWrap.appendChild(old);
+      const fade = old.animate([{ opacity: 1 }, { opacity: 0 }],
+        { duration: CONFIG.animDuration, easing: "ease-in-out", fill: "forwards" });
+      const cleanup = () => old.remove();
+      fade.finished.then(cleanup, cleanup);
+    }
+
+    // Sample once per cover. Prefer a repeated saturated shade over black borders or highlights.
+    function coverColor(image) {
+      const canvas = document.createElement("canvas");
+      canvas.width = canvas.height = 40;
+      const ctx = canvas.getContext("2d");
+      ctx.drawImage(image, 0, 0, 40, 40);
+      const pixels = ctx.getImageData(0, 0, 40, 40).data;
+      const bins = new Map();
+      for (let i = 0; i < pixels.length; i += 4) {
+        const r = pixels[i], g = pixels[i+1], b = pixels[i+2];
+        const hi = Math.max(r,g,b), chroma = hi - Math.min(r,g,b);
+        if (pixels[i+3] < 128 || hi < 32 || chroma < 18) continue;
+        const id = (r >> 5) * 64 + (g >> 5) * 8 + (b >> 5);
+        const bin = bins.get(id) || {sum:[0,0,0], n:0, score:0};
+        bin.n++;
+        bin.score += chroma * Math.sqrt(hi);
+        bin.sum[0] += r; bin.sum[1] += g; bin.sum[2] += b;
+        bins.set(id, bin);
+      }
+      const best = [...bins.values()].sort((a,b) => b.score - a.score)[0];
+      if (!best) return null;
+      const rgb = best.sum.map(c => c / best.n);
+      const luma = rgb[0]*0.213 + rgb[1]*0.715 + rgb[2]*0.072;
+      const lift = Math.max(0, (165 - luma) / (255 - luma));
+      return "rgb(" + rgb.map(c => Math.round(c + (255-c)*lift)).join(",") + ")";
+    }
+
+    let sampledColor = null;
+    function applyAccent() {
+      const color = CONFIG.autoAccent && sampledColor;
+      const root = document.documentElement.style;
+      for (const [key, value, fallback] of [["title",CONFIG.textColor,"#fff8f2"],
+          ["artist",CONFIG.artistColor,"#d6b29c"],["accent",CONFIG.accentColor,"#dfc1ae"]]) {
+        root.removeProperty("--crew-" + key);
+        if (CONFIG.useCustomColors && value && value.toLowerCase() !== fallback)
+          root.setProperty("--crew-" + key, value);
+      }
+      root.removeProperty("--cover-tone");
+      if (color) root.setProperty("--cover-tone", document.body.classList.contains("theme-crew-light")
+        ? `color-mix(in srgb, ${color} 48%, #062b33)` : color);
+      root.setProperty("--accent", color || (CONFIG.useCustomColors ? CONFIG.accentColor : "#dfc1ae"));
+      root.setProperty("--artist-color", color ? `color-mix(in srgb, ${color} 76%, white)`
+        : CONFIG.useCustomColors ? CONFIG.artistColor : "#d6b29c");
+    }
+
+    els.coverBg.onload = () => {
+      if (els.coverBg.currentSrc !== state.lastThumb) return;
+      try { sampledColor = coverColor(els.coverBg); }
+      catch { sampledColor = null; }
+      applyAccent();
+    };
+
+    function recordCover(name) {
+      let hue = 0;
+      for (const c of name) hue = (hue * 31 + c.codePointAt(0)) % 360;
+      const canvas = document.createElement("canvas");
+      canvas.width = canvas.height = 640;
+      const ctx = canvas.getContext("2d");
+      const gradient = ctx.createLinearGradient(0, 0, 420, 640);
+      gradient.addColorStop(0, `hsl(${hue} 88% 73%)`);
+      gradient.addColorStop(0.55, `hsl(${hue + 55} 68% 47%)`);
+      gradient.addColorStop(1, "#171329");
+      ctx.fillStyle = gradient;
+      ctx.fillRect(0, 0, 640, 640);
+      ctx.translate(408, 244);
+      const disc = ctx.createConicGradient(hue / 60, 0, 0);
+      for (const stop of [0, .5, 1]) disc.addColorStop(stop, "#101017");
+      for (const stop of [.16, .66]) disc.addColorStop(stop, "#535262");
+      function circle(radius, fill) {
+        ctx.beginPath();
+        ctx.arc(0, 0, radius, 0, Math.PI * 2);
+        ctx.fillStyle = fill;
+        ctx.fill();
+      }
+      circle(302, disc);
+      ctx.strokeStyle = "#ffffff22";
+      for (let r = 104; r < 298; r += 5) {
+        ctx.beginPath();
+        ctx.arc(0, 0, r, 0, Math.PI * 2);
+        ctx.stroke();
+      }
+      circle(94, `hsl(${hue} 82% 68%)`);
+      circle(12, "#181621");
+      return canvas.toDataURL("image/jpeg", .9);
+    }
+
+    let requestArt = null;
+    function trackCover(session, key, thumb, name) {
+      if (!session.request_id) {
+        requestArt = null;
+        return thumb;
+      }
+      if (requestArt?.key !== key) requestArt = {key, fallback:recordCover(name)};
+      return thumb && thumb !== requestArt.failed ? thumb : requestArt.fallback;
+    }
+
+    els.coverBg.onerror = () => {
+      if (!requestArt || els.coverBg.currentSrc !== state.lastThumb ||
+          state.lastThumb === requestArt.fallback) return;
+      requestArt.failed = state.lastThumb;
+      state.lastThumb = requestArt.fallback;
+      updateCover();
+    };
+
+    function updateCover() {
+      const show = CONFIG.showArt && !!state.lastThumb;
+      els.coverBg.classList.toggle("loaded", show);
+      if (state.lastThumb !== (els.coverBg.getAttribute("src") || "")) {
+        sampledColor = null;
+        if (state.lastThumb) els.coverBg.src = state.lastThumb;
+        else els.coverBg.removeAttribute("src");
+      }
+      applyAccent();
+      els.coverPlaceholder.style.display = CONFIG.showArt && !show ? "flex" : "none";
+    }
+
+    function currentPosition(now) {
+      const elapsed = state.isPlaying ? Math.max(0, now - state.lastUpdatedTs) * state.playbackRate : 0;
+      const pos = Math.max(0, state.positionMs + elapsed);
+      return state.durationMs > 0 ? Math.min(state.durationMs, pos) : pos;
+    }
+
+    function updateTimeline(timeline, playback, changed, sameSource) {
+      const now = Date.now();
+      const start = timeline.StartTime || 0;
+      const duration = Math.max(0, (timeline.EndTime || 0) - start);
+      const position = Math.max(0, (timeline.Position || 0) - start);
+      const stamp = parsePythonIso(timeline.LastUpdatedTime);
+      const playing = Number(playback.PlaybackStatus) === 4;
+      const rate = typeof playback.PlaybackRate === "number" ? playback.PlaybackRate : 1;
+      const sample = state.lastSample;
+
+      // SMTC can publish new metadata before the previous timeline is replaced.
+      // Keep a local clock across identical polls until the player catches up.
+      if (changed) {
+        state.switchedAt = sameSource ? now : 0;
+        state.waitingForStart = sameSource;
+        state.positionMs = 0;
+        state.lastUpdatedTs = now;
+      } else if (playing !== state.isPlaying || rate !== state.playbackRate) {
+        state.positionMs = currentPosition(now);
+        state.lastUpdatedTs = now;
+      }
+
+      const repeated = sample && sample.stamp === stamp && sample.position === position;
+      const stale = state.switchedAt && stamp && stamp < state.switchedAt - CONFIG.pollIntervalMs * 2;
+      const nearEnd = duration > 0 && position >= duration - 1500 && position > 0;
+      const ahead = position > now - state.switchedAt + 3000;
+      const previousTrack = state.waitingForStart && (repeated || nearEnd ||
+        (ahead && (changed || Math.abs(position - sample.position) < 3000)));
+      if (!previousTrack && !stale && (changed || !repeated)) {
+        state.waitingForStart = false;
+        state.positionMs = position;
+        const age = Math.max(0, now - stamp);
+        const pastEnd = duration > 0 && position + age * rate > duration;
+        state.lastUpdatedTs = playing && stamp && !pastEnd ? Math.min(now, stamp) : now;
+      }
+      state.lastSample = { stamp, position };
+      state.durationMs = duration;
+      state.isPlaying = playing;
+      state.playbackRate = rate;
+    }
+
+    let polling = false;
+    async function pollSmtc() {
+      if (polling) return;
+      polling = true;
+      try {
+        const data = await fetchJson(API_URL);
+        const session = pickSession(data);
+
+        if (!session || !session.media_properties) {
+          state.hasSession = false;
+          state.isPlaying = false;
+          updateVisibility();
+          return;
+        }
+
+        const media = session.media_properties;
+        const playback = session.playback_info || {};
+        const timeline = session.timeline_properties || {};
+
+        const statusVal = Number(playback.PlaybackStatus ?? 0);
+        const title = media.Title || "Без названия";
+        const artist = media.Artist || "";
+        const album = media.AlbumTitle || "";
+        const source = session.source_app_id || "";
+        const lyricsKey = JSON.stringify([source, artist, title, album, media.TrackNumber || 0]);
+        const newKey = session.request_id ? JSON.stringify([session.request_id, lyricsKey]) : lyricsKey;
+        const art = media.Thumbnail || "";
+        const thumb = trackCover(session, newKey, art.startsWith("/covers/") ? API_BASE + art : art, artist + title);
+        const changed = newKey !== state.trackKey;
+        if (changed) fadePreviousTrack();
+        updateTimeline(timeline, playback, changed, state.hasSession && source === state.sourceId);
+        state.sourceId = source;
+        state.hasSession = statusVal !== 0; // 0 = CLOSED
+        if (thumb !== state.lastThumb) {
+          state.lastThumb = thumb;
+          updateCover();
+        }
+        if (changed) {
+          state.trackKey = newKey;
+          els.requester.hidden = !session.requester;
+          els.requester.textContent = session.requester ? "Заказал @" + session.requester.replace(/^@/, "") : "";
+          els.progressFill.style.transform = "scaleX(0)";
+          els.artist.textContent = artist || album || " ";
+          els.titleTrack.textContent = title;
+          updateTitleMarquee();
+          triggerAutoHide();
+
+          renderLyricsLines("none", []);
+          loadLyrics(newKey, title, artist, album, state.waitingForStart ? 0 : state.durationMs);
+        }
+
+        updateVisibility();
+      } catch (err) {
+        console.warn("SMTC poll failed:", err);
+        state.hasSession = false;
+        state.isPlaying = false;
+        updateVisibility();
+      } finally {
+        polling = false;
+      }
+    }
+
+    function updateLyricScroll(index) {
+      if (index === state.activeIndex || state.lineEls.length === 0) return;
+      const firstLayout = state.activeIndex === null;
+      state.activeIndex = index;
+
+      for (let i = 0; i < state.lineEls.length; i++) {
+        const el = state.lineEls[i];
+        el.classList.toggle("active", i === index);
+        el.classList.toggle("near", Math.abs(i - index) === 1);
+      }
+
+      centerLyrics(index, firstLayout);
+    }
+
+    function centerLyrics(index, instant = false) {
+      if (instant) els.lyricsTrack.style.transition = "none";
+      if (index >= 0 && state.lineEls[index]) {
+        const activeEl = state.lineEls[index];
+        // Fit wrapped lines between the requester and metadata, outside the faded edges.
+        activeEl.style.removeProperty("font-size");
+        const available = els.lyricsWrap.clientHeight * 0.74;
+        if (available > 0 && activeEl.offsetHeight > available) {
+          let low = 1, high = parseFloat(getComputedStyle(activeEl).fontSize);
+          for (let step = 0; step < 8; step++) {
+            const mid = (low + high) / 2;
+            activeEl.style.fontSize = mid + "px";
+            if (activeEl.offsetHeight > available) high = mid;
+            else low = mid;
+          }
+          activeEl.style.fontSize = low + "px";
+        }
+        const centerOffset = activeEl.offsetTop + activeEl.offsetHeight / 2;
+        // Keep complete neighbouring phrases inside the fade, even after a seek.
+        const radius = els.lyricsWrap.clientHeight * 0.45;
+        let first = index, last = index;
+        while (first > 0 && state.lineEls[first - 1].offsetTop >= centerOffset - radius) first--;
+        while (last + 1 < state.lineEls.length) {
+          const next = state.lineEls[last + 1];
+          if (next.offsetTop + next.offsetHeight > centerOffset + radius) break;
+          last++;
+        }
+        state.lineEls.forEach((line, i) => line.classList.toggle("in-frame", i >= first && i <= last));
+        els.lyricsTrack.style.transform = `translateY(${-centerOffset}px)`;
+      } else {
+        for (const line of state.lineEls) line.classList.remove("in-frame");
+        els.lyricsTrack.style.transform = "translateY(0px)";
+      }
+      if (els.lyricsTrack.style.transition === "none") {
+        void els.lyricsTrack.offsetHeight;
+        els.lyricsTrack.style.removeProperty("transition");
+      }
+    }
+
+    function swayTransform(t, width) {
+      const k = CONFIG.swayIntensity;
+      const ry = Math.sin(t * 0.9) * swayRange.y * k;
+      const rx = Math.cos(t * 0.70) * swayRange.x * k;
+      const rz = Math.sin(t * 0.50) * swayRange.z * k;
+      const ty = Math.sin(t * 1.05) * swayRange.lift * width * k;
+      return `translate3d(0, ${ty.toFixed(2)}px, 0) rotateY(${ry.toFixed(2)}deg) rotateX(${rx.toFixed(2)}deg) rotateZ(${rz.toFixed(2)}deg)`;
+    }
+
+    let swayAnimation = null;
+    let timelineTimer = null;
+    function configureSway() {
+      const phase = swayAnimation?.currentTime || 0;
+      swayAnimation?.cancel();
+      swayAnimation = null;
+      if (!CONFIG.sway || CONFIG.swayIntensity <= 0) return;
+      // Each frequency is a multiple of 0.05, so the loop joins smoothly.
+      const period = 2 * Math.PI / 0.05;
+      const tilt = document.documentElement.style.getPropertyValue("--tilt-transform");
+      const width = els.cardWrap.clientWidth;
+      const frames = Array.from({length: 505}, (_, i) => ({
+        transform: tilt + " " + swayTransform(period * i / 504, width)
+      }));
+      swayAnimation = els.cardWrap.animate(frames, {duration: period * 1000, iterations: Infinity});
+      swayAnimation.playbackRate = Math.max(0.1, CONFIG.swaySpeed);
+      swayAnimation.currentTime = phase;
+      syncMotion();
+    }
+
+    function syncMotion() {
+      if (isCurrentlyVisible && !document.hidden) {
+        swayAnimation?.play();
+        if (timelineTimer === null) timelineTimer = setInterval(animationLoop, 80);
+        animationLoop();
+      } else {
+        swayAnimation?.pause();
+        clearInterval(timelineTimer);
+        timelineTimer = null;
+      }
+    }
+    document.addEventListener("visibilitychange", syncMotion);
+
+    function clockText(ms) {
+      const seconds = Math.floor(ms / 1000);
+      return Math.floor(seconds/60) + ":" + String(seconds%60).padStart(2, "0");
+    }
+
+    function animationLoop() {
+      if (state.hasSession) {
+        const currentPos = currentPosition(Date.now());
+        if (document.body.classList.contains("theme-cassette")) {
+          const progress = state.durationMs ? currentPos / state.durationMs : 0;
+          els.card.style.setProperty("--supply", (36 - progress * 26).toFixed(1) + "%");
+          els.card.style.setProperty("--takeup", (10 + progress * 26).toFixed(1) + "%");
+        }
+        if (document.body.classList.contains("crew") || document.body.classList.contains("theme-cassette")) {
+          const label = clockText(currentPos) + (state.durationMs ? " / " + clockText(state.durationMs) : "");
+          if (els.clock.textContent !== label) els.clock.textContent = label;
+        }
+        if (CONFIG.showProgress) {
+          const progress = state.durationMs > 0 ? currentPos / state.durationMs : 0;
+          els.progressFill.style.transform = `scaleX(${progress})`;
+        }
+
+        if (CONFIG.showLyrics) {
+          const lyricTime = currentPos + CONFIG.lyricsOffsetMs;
+          if (state.lyricsMode === "synced" && state.syncedLines.length > 0) {
+            let idx = -1;
+            for (let i = 0; i < state.syncedLines.length; i++) {
+              if (state.syncedLines[i].timeMs <= lyricTime) idx = i;
+              else break;
+            }
+            updateLyricScroll(idx);
+          } else if (state.lyricsMode === "plain" && state.plainLines.length > 0 && state.durationMs > 0) {
+            const ratio = Math.min(0.999, Math.max(0, currentPos / state.durationMs));
+            updateLyricScroll(Math.floor(ratio * state.plainLines.length));
+          }
+        }
+      }
+
+    }
+
+    new ResizeObserver(() => centerLyrics(state.activeIndex, true)).observe(els.lyricsWrap);
+    window.addEventListener("resize", fitCard);
+
+    applyVisualConfig();
+    loadServerConfig().finally(() => {
+      pollSmtc();
+      setInterval(pollSmtc, CONFIG.pollIntervalMs);
+      setInterval(loadServerConfig, 2000);
+    });
+  </script>
+</body>
+</html>

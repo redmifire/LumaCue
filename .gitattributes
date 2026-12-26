@@ -1,0 +1,23 @@
+# Keep the 1.4.x desktop implementation and its harness out of language stats.
+/build_panel.py linguist-detectable=false
+/control_room.py linguist-detectable=false
+/desktop_panel.py linguist-detectable=false
+/lumacue.pyw linguist-detectable=false
+/lumacue.spec linguist-detectable=false
+/lumacue_brand.py linguist-detectable=false
+/media_catalog.py linguist-detectable=false
+/notices.py linguist-detectable=false
+/preferences.py linguist-detectable=false
+/song_requests.py linguist-detectable=false
+/updater.py linguist-detectable=false
+/desktop/Panel.cs linguist-detectable=false
+/desktop/Tray.cs linguist-detectable=false
+/desktop/Upgrade.cs linguist-detectable=false
+/tests/test_portable.py linguist-detectable=false
+/tests/test_requests.py linguist-detectable=false
+/tests/test_updates.py linguist-detectable=false
+/tests/test_widget.py linguist-detectable=false
+/tests/tools/check_packaged.py linguist-detectable=false
+/tests/tools/smoke_view.py linguist-detectable=false
+/tests/tools/CheckBot.cs linguist-detectable=false
+/tests/tools/MockCPH.cs linguist-detectable=false

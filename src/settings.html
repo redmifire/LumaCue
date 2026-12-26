@@ -1,0 +1,115 @@
+<!doctype html><html lang="ru"><meta charset="utf-8">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'">
+<style>
+*{box-sizing:border-box}body{margin:0;color:#f8f6f2;background:#141519;font:15px "Segoe UI";height:100vh;display:flex;flex-direction:column;color-scheme:dark}
+header,footer,nav,.actions{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
+header,footer{padding:16px 24px}header{background:#1d1e24}strong,h2{color:#ffc19a;font-size:21px}
+code{font:14px Consolas;color:#c4c6cf;margin:auto}button,input,select{font:inherit;background:#30323b;color:inherit;padding:8px 13px;border:1px solid #41434e;border-radius:7px}
+button{cursor:pointer}button:hover{background:#414451}button.primary,button.active{background:#ffc19a;color:#16171a;font-weight:600}
+nav{padding:16px 24px 12px}nav button{background:transparent;border-color:transparent}
+main{flex:1;overflow:auto;background:#1d1e24;border-radius:12px;margin:0 24px;padding:8px 22px}
+label{display:flex;align-items:center;gap:12px;min-height:53px;border-bottom:1px solid #30313a}
+label span{flex:1}input,select{width:44%;min-width:0}input[type=checkbox]{width:20px;height:20px;accent-color:#ffc19a}input[type=color]{height:38px;padding:4px}
+small,p,output{color:#c3c6d0;line-height:1.55;overflow-wrap:anywhere}output{flex:1}.actions{padding:12px 0}
+dialog{background:#1d1e24;border:1px solid #494b52;border-radius:14px;width:min(640px,90%);padding:24px;color:inherit}dialog::backdrop{background:#060709b8}
+dialog p{white-space:pre-wrap;max-height:48vh;overflow:auto}dialog h2{margin:0}.close{float:right}button:disabled{opacity:.55}
+</style>
+<header><strong>LumaCue</strong><code id="address"></code><button data-act="copy">Скопировать URL</button><button data-act="preview">Просмотр</button></header>
+<nav></nav><main></main><footer><output></output><button id="reset">Сбросить</button><button class="primary" id="save">Сохранить</button></footer>
+<dialog><button class="close">✕</button><h2></h2><p></p><div class="actions"></div></dialog>
+<script>
+const $=s=>document.querySelector(s), send=(action,data)=>window.ipc.postMessage(JSON.stringify({action,data}));
+const schema=/*controls*/;
+let cfg,initial,active="Основное",fonts=[],players=[],autorun;
+const main=$("main"), modal=$("dialog");
+function button(parent,label,fn){
+ const b=document.createElement("button");b.textContent=label;b.onclick=fn;parent.append(b);return b
+}
+function note(message){$("output").textContent=message}
+function popup(title,body,action,accept){
+ if(modal.open)modal.close();
+ $("dialog h2").textContent=title;$("dialog p").textContent=body;
+ const row=$("dialog .actions");row.replaceChildren();
+ button(row,action?"Позже":"Закрыть",()=>modal.close());
+ if(action)button(row,action,()=>{modal.close();accept()}).className="primary";
+ modal.showModal();
+}
+$(".close").onclick=()=>modal.close();
+modal.onclick=e=>{const rect=modal.getBoundingClientRect();if(e.target===modal&&(e.clientX<rect.left||e.clientX>rect.right||e.clientY<rect.top||e.clientY>rect.bottom))modal.close()};
+document.onclick=e=>{if(e.target.dataset.act)send(e.target.dataset.act)};
+function save(connect=false){
+ if([...main.querySelectorAll("input")].some(el=>!el.reportValidity()))return;
+ if(connect)Object.assign(cfg.REQUESTS,{enabled:true,mode:"Tearin Bot"});
+ send("save",{cfg,autorun,connect});
+}
+$("#save").onclick=()=>save();
+$("#reset").onclick=()=>{
+ const token=cfg.REQUESTS.token;
+ cfg=structuredClone(initial.defaults);cfg.REQUESTS.token=token;render(active);note("Нажми «Сохранить», чтобы применить сброс")
+};
+function render(tab){
+ active=tab;main.replaceChildren();main.scrollTop=0;
+ for(const b of document.querySelectorAll("nav button"))b.classList.toggle("active",b.textContent===tab);
+ if(tab==="Информация"){
+  main.innerHTML='<h2>LumaCue · '+initial.version+'</h2><p>Перед установкой сохрани изменения и дождись конца реквестов.</p><div class="actions"><button data-act="check" class="primary">Обновить</button><button data-act="notes">Что нового</button><button data-act="history">История версий</button></div><h2>Открытый исходный код · MIT</h2><div class="actions"><button data-act="git">GitHub</button><button data-act="issue">Сообщить об ошибке</button><button data-act="license">Лицензии</button></div><h2>Настройки, шрифты и резервная копия</h2><small></small><div class="actions"><button data-act="folder">Открыть папку</button></div>';
+  $("main small").textContent=initial.folder;return
+ }
+ for(const [key,label,spec] of schema[tab]){
+  const group=Object.values(cfg).find(obj=>Object.hasOwn(obj,key));
+  const value=group[key], row=document.createElement("label");
+  const caption=document.createElement("span");caption.textContent=label;row.append(caption);main.append(row);
+  const number=typeof value==="number",toggle=typeof value==="boolean";
+  const choices=spec==="font"?fonts:spec==="player"?["",...players]:!number&&spec;
+  const field=document.createElement(choices?"select":"input");
+  if(choices){
+   const items=Array.isArray(choices)?Object.fromEntries([...choices,value].map(x=>[x,x||"Автоматически"])):choices;
+   for(const [id,title] of Object.entries(items))field.add(new Option(title,id));
+  }else if(number){
+   field.type="number";field.required=true;field.min=spec[0];field.max=spec[1];field.step="any"
+  }else if(toggle){field.type="checkbox";field.checked=value}
+  else if(["text_color","artist_color","accent"].includes(key))field.type="color";
+  else if(key.includes("token"))field.type="password";
+  if(!toggle)field.value=value;
+  if(spec==="player"){field.className="player";field.onfocus=()=>send("refresh")}
+  field.oninput=()=>group[key]=toggle?field.checked:number?field.valueAsNumber:field.value;
+  row.append(field);
+  if(spec==="font")button(row,"Добавить",e=>{e.preventDefault();send("font")})
+ }
+ if(tab==="Основное"){
+  main.insertAdjacentHTML("beforeend",'<label><span>Запускать вместе с Windows</span><input id="auto" type="checkbox"></label>');
+  $("#auto").checked=autorun;$("#auto").onchange=e=>autorun=e.target.checked
+ }
+ if(tab==="Twitch"){
+  const row=document.createElement("div");row.className="actions";main.append(row);
+  button(row,"Сохранить и подключить Tearin Bot",()=>save(true)).className="primary";
+  button(row,"Копировать ключ",()=>send("key"));button(row,"Сбросить очередь",()=>send("clear"));
+  main.append(document.createElement("small"));send("status")
+ }
+ if(tab==="Twitch"||tab==="Основное")button(main,"Обновить список плееров",()=>send("players"))
+}
+function receive(kind,v){
+ if(kind==="init"){
+  initial=v;cfg=v.cfg;fonts=v.fonts;players=v.players;autorun=v.autorun;
+  $("#address").textContent=v.url;
+  for(const name of [...Object.keys(schema),"Информация"])button($("nav"),name,()=>render(name));
+  render(v.about?"Информация":active)
+ }else if(kind==="about")render("Информация");
+ else if(kind==="status"){if(active==="Twitch")$("main small").textContent=v}
+ else if(kind==="refresh"){
+  players=v;
+  for(const field of main.querySelectorAll("select.player")){
+   const chosen=field.value;
+   field.replaceChildren(...[...new Set(["",...players,chosen])].map(p=>new Option(p||"Автоматически",p)));
+   field.value=chosen;
+  }
+ }
+ else if(kind==="players"){players=v;render(active)}
+ else if(kind==="font"){fonts.push(v);cfg.WIDGET.font=v;render(active)}
+ else if(kind==="notes")popup("Что нового · "+initial.version,v);
+ else if(kind==="release")popup("LumaCue "+v.tag+" · "+(v.size/1048576).toFixed(1)+" МБ",v.body,"Скачать обновление",()=>send("download"));
+ else if(kind==="confirm")popup("Обновление готово","LumaCue перезапустится. Панель Tearin закроется. Несохранённые изменения будут потеряны.","Установить и перезапустить",()=>send("install"));
+ else note(v)
+}
+setInterval(()=>{if(active==="Twitch"&&!document.hidden)send("status")},2000);
+send("ready");
+</script></html>

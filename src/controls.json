@@ -1,0 +1,63 @@
+{
+  "Основное": [
+    ["hardware_acceleration", "Аппаратное ускорение (после перезапуска)", null],
+    ["source", "Приоритет плееров", "player"],
+    ["exclude_sources", "Исключить через запятую", null],
+    ["show_while_paused", "Показывать на паузе", null],
+    ["auto_hide", "Скрывать после смены трека", null],
+    ["display_duration", "Время показа, с", [1, 600, 1]],
+    ["show_animation", "Появление", ["fade-in", "slide-in-from-bottom", "slide-in-from-top", "slide-in-from-left", "slide-in-from-right", "scale"]],
+    ["hide_animation", "Скрытие", ["fade-out", "slide-out-bottom", "slide-out-top", "slide-out-left", "slide-out-right", "scale"]],
+    ["anim_duration", "Анимация, мс", [0, 5000, 50]],
+    ["host", "Адрес сервера", null],
+    ["port", "Порт", [1, 65535, 1]]
+  ],
+  "Вид": [
+    ["theme", "Тема", {"album-art": "Обложка", "cassette": "Кассета", "matte-dark": "Матовая", "minimal": "Минимализм", "crew-dark": "Панель · тёмная", "crew-light": "Панель · светлая"}],
+    ["vertical_alignment", "Положение", ["align-to-top", "align-to-center", "align-to-bottom"]],
+    ["max_width", "Максимальная ширина, 0 — авто", [0, 8192, 10]],
+    ["corner_radius", "Скругление", [0, 100, 1]],
+    ["shadow", "Тень", null],
+    ["shadow_opacity", "Плотность тени", [0, 1, 0.05]],
+    ["shadow_blur", "Размытие", [0, 80, 1]],
+    ["tilt", "Наклон", null],
+    ["rotate_x", "Угол X", [-60, 60, 1]],
+    ["rotate_y", "Угол Y", [-60, 60, 1]],
+    ["rotate_z", "Угол Z", [-60, 60, 1]],
+    ["sway", "Покачивание", null],
+    ["sway_intensity", "Амплитуда", [0, 2.5, 0.1]],
+    ["sway_speed", "Скорость", [0.1, 3, 0.1]],
+    ["dim", "Затемнение", [0, 1, 0.05]],
+    ["show_art", "Обложка", null],
+    ["show_progress", "Прогресс", null]
+  ],
+  "Текст": [
+    ["font", "Шрифт", "font"],
+    ["title_scale", "Размер названия", [0.5, 3, 0.05]],
+    ["font_scale", "Размер исполнителя и ника", [0.5, 3, 0.05]],
+    ["lyrics_scale", "Размер текста песни", [0.5, 3, 0.05]],
+    ["text_align", "Выравнивание", ["left", "center", "right"]],
+    ["swap_artist_title", "Поменять название и исполнителя местами", null],
+    ["show_title", "Показывать название", null],
+    ["show_artist", "Показывать исполнителя", null],
+    ["auto_accent", "Брать акцент с обложки", null],
+    ["use_custom_colors", "Свои цвета", null],
+    ["text_color", "Название", null],
+    ["artist_color", "Исполнитель", null],
+    ["accent", "Акцент", null]
+  ],
+  "Lyrics": [
+    ["show_lyrics", "Показывать слова песни", null],
+    ["opacity", "Непрозрачность", [0, 1, 0.05]],
+    ["offset", "Сдвиг синхронизации, мс", [-30000, 30000, 50]]
+  ],
+  "Twitch": [
+    ["enabled", "Принимать реквесты", null],
+    ["mode", "Сервис", ["Tearin Bot", "HTTP", "Chat + SMTC", "Nightbot"]],
+    ["player", "Музыка стримера", "player"],
+    ["request_player", "Плеер заказа (необязательно)", "player"],
+    ["pause_on_enqueue", "Ставить на паузу при добавлении в очередь", null],
+    ["nightbot_token", "Токен Nightbot", null],
+    ["token", "Ключ для бота", null]
+  ]
+}

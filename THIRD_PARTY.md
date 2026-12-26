@@ -2,6 +2,12 @@
 
 MIT в [LICENSE](LICENSE) применяется к собственному коду LumaCue. У компонентов Windows и библиотек свои условия. При публикации своей сборки приложи их уведомления.
 
+## Версия 1.5.0
+
+Версии Rust-библиотек зафиксированы в [Cargo.lock](Cargo.lock). Для окон используются tao и wry с Microsoft WebView2, для трея — tray-icon, для медиасессий — windows, для параллельной обработки — rayon. Зависимости и указанные авторами лицензии можно проверить через cargo metadata --locked --format-version 1. При сборке LLVM-MinGW загрузчик WebView2 берётся из webview2-com-sys и встраивается в EXE.
+
+## Версии 1.4.x и их тесты
+
 | Компонент | Назначение | Условия |
 | --- | --- | --- |
 | [CPython](https://docs.python.org/3/license.html), Tcl/Tk | Среда исполнения и интерфейс | PSF и лицензии Tcl/Tk |

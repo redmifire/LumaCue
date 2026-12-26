@@ -39,7 +39,13 @@ class Upgrade {
                     Thread.Sleep(200);
                 }
             }
-            Process.Start(new ProcessStartInfo(target) { WorkingDirectory = folder, UseShellExecute = false });
+            var launch = new ProcessStartInfo(target) { WorkingDirectory = folder, UseShellExecute = false };
+            // PyInstaller must unpack this independent instance even for a same-name update.
+            launch.EnvironmentVariables["PYINSTALLER_RESET_ENVIRONMENT"] = "1";
+            foreach (string key in new string[] { "_PYI_APPLICATION_HOME_DIR", "_PYI_ARCHIVE_FILE",
+                    "_PYI_PARENT_PROCESS_LEVEL", "_PYI_SPLASH_IPC", "_MEIPASS2" })
+                launch.EnvironmentVariables.Remove(key);
+            Process.Start(launch);
             return 0;
         } catch (Exception err) {
             if (swapped) {

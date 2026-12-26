@@ -72,6 +72,20 @@ class ReleaseTest(unittest.TestCase):
             self.meta[key] = False
 
     @unittest.skipUnless(Path("build/edge/Upgrade.exe").exists(),"Build the Windows helpers first")
+    def test_helper_leaves_bundle_before_exit(self):
+        import os
+        base = Path(self.folder)
+        helper = base / "_MEI123" / "Upgrade.exe"
+        helper.parent.mkdir()
+        helper.write_bytes(b"test-helper")
+        with patch.dict(os.environ, {"LOCALAPPDATA": str(base), "_PYI_APPLICATION_HOME_DIR":str(helper.parent)}), patch.object(updater.subprocess,"Popen") as start:
+            updater.install(helper, base / "App.exe", base / ".lumacue-check.tmp", "0"*64)
+            call = start.call_args
+            copied = Path(call.args[0][0])
+            self.assertNotEqual(copied.parent, helper.parent)
+            self.assertEqual(copied.read_bytes(), helper.read_bytes())
+            self.assertEqual(call.kwargs["env"]["PYINSTALLER_RESET_ENVIRONMENT"],"1")
+
     def test_swap(self):
         folder = Path(self.folder) / "Путь с пробелами"
         folder.mkdir()

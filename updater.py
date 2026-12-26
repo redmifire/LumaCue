@@ -11,7 +11,7 @@ from pathlib import Path
 from urllib.request import Request, urlopen
 from urllib.error import HTTPError, URLError
 
-VERSION = "1.4.4"
+VERSION = "1.4.5"
 REPO = "redmifire/LumaCue"
 HOME = "https://github.com/" + REPO
 LATEST = "https://api.github.com/repos/" + REPO + "/releases/latest"
@@ -91,6 +91,19 @@ def download(release, folder):
 
 
 def install(helper, target, staged, digest):
-    subprocess.Popen([str(helper), str(os.getpid()), str(target), str(staged), digest],
-                     cwd=target.parent, creationflags=subprocess.CREATE_NO_WINDOW)
-
+    # The one-file bootloader must be free to remove its extraction directory.
+    # Run the helper from a separate directory and use a fresh extraction for the new EXE.
+    folder = Path(os.environ["LOCALAPPDATA"]) / "LumaCue" / "Updater"
+    folder.mkdir(parents=True, exist_ok=True)
+    executable = folder / "Upgrade.exe"
+    with tempfile.NamedTemporaryFile(dir=folder, delete=False) as copy:
+        path = Path(copy.name)
+        copy.write(helper.read_bytes())
+    try:
+        os.replace(path, executable)
+        env = os.environ.copy()
+        env["PYINSTALLER_RESET_ENVIRONMENT"] = "1"
+        return subprocess.Popen([str(executable), str(os.getpid()), str(target), str(staged), digest],
+                                cwd=target.parent, env=env, creationflags=subprocess.CREATE_NO_WINDOW)
+    finally:
+        path.unlink(missing_ok=True)

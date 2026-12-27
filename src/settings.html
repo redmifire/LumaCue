@@ -13,6 +13,11 @@ label span{flex:1}input,select{width:44%;min-width:0}input[type=checkbox]{width:
 small,p,output{color:#c3c6d0;line-height:1.55;overflow-wrap:anywhere}output{flex:1}.actions{padding:12px 0}
 dialog{background:#1d1e24;border:1px solid #494b52;border-radius:14px;width:min(640px,90%);padding:24px;color:inherit}dialog::backdrop{background:#060709b8}
 dialog p{white-space:pre-wrap;max-height:48vh;overflow:auto}dialog h2{margin:0}.close{float:right}button:disabled{opacity:.55}
+.priority{border:1px solid #40414a;padding:14px;border-radius:10px;margin:12px 0}
+.priority strong{font-size:16px}.priority small{display:block;margin:4px 0 8px}
+.source{display:flex;align-items:center;gap:6px}.source label{flex:1;min-width:0;overflow-wrap:anywhere;border:0;min-height:44px}
+.source input{flex-shrink:0}.source button{padding:5px 10px}.source+.source{border-top:1px solid #32333b}
+#botStatus{padding:10px 12px;border-left:3px solid #ffc19a;background:#272932;white-space:pre-line;overflow-wrap:anywhere;margin:10px 0}
 </style>
 <header><strong>LumaCue</strong><code id="address"></code><button data-act="copy">Скопировать URL</button><button data-act="preview">Просмотр</button></header>
 <nav></nav><main></main><footer><output></output><button id="reset">Сбросить</button><button class="primary" id="save">Сохранить</button></footer>
@@ -40,7 +45,32 @@ document.onclick=e=>{if(e.target.dataset.act)send(e.target.dataset.act)};
 function save(connect=false){
  if([...main.querySelectorAll("input")].some(el=>!el.reportValidity()))return;
  if(connect)Object.assign(cfg.REQUESTS,{enabled:true,mode:"Tearin Bot"});
+ cfg.REQUESTS.player=cfg.REQUESTS.players[0]||"";
  send("save",{cfg,autorun,connect});
+}
+function drawPlayers(){
+ const box=$("#priorityList");
+ if(!box)return;
+ const ids=cfg.REQUESTS.players;
+ box.replaceChildren();
+ const available=[...new Set([...ids,...players.filter(Boolean)])];
+ if(!available.length)box.textContent="Запусти музыку и обнови список плееров.";
+ for(const id of available){
+  const index=ids.indexOf(id);
+  const row=document.createElement("div");row.className="source";box.append(row);
+  const label=document.createElement("label"),check=document.createElement("input");
+  check.type="checkbox";check.checked=index>=0;
+  check.onchange=()=>{if(check.checked)ids.push(id);else ids.splice(index,1);drawPlayers()};
+  label.append(check,(index<0?"":(index+1)+". ")+id+(players.includes(id)?"":" · неактивен"));
+  row.append(label);
+  if(index<0)continue;
+  for(const [delta,title] of [[-1,"Вверх"],[1,"Вниз"]]){
+   const next=index+delta;
+   const move=button(row,title,()=>{[ids[index],ids[next]]=[ids[next],ids[index]];drawPlayers()});
+   move.disabled=next<0||next>=ids.length;
+   move.setAttribute("aria-label",title+" · "+id);
+  }
+ }
 }
 $("#save").onclick=()=>save();
 $("#reset").onclick=()=>{
@@ -54,7 +84,14 @@ function render(tab){
   main.innerHTML='<h2>LumaCue · '+initial.version+'</h2><p>Перед установкой сохрани изменения и дождись конца реквестов.</p><div class="actions"><button data-act="check" class="primary">Обновить</button><button data-act="notes">Что нового</button><button data-act="history">История версий</button></div><h2>Открытый исходный код · MIT</h2><div class="actions"><button data-act="git">GitHub</button><button data-act="issue">Сообщить об ошибке</button><button data-act="license">Лицензии</button></div><h2>Настройки, шрифты и резервная копия</h2><small></small><div class="actions"><button data-act="folder">Открыть папку</button></div>';
   $("main small").textContent=initial.folder;return
  }
+ if(tab==="Twitch")main.insertAdjacentHTML("beforeend",'<div id="botStatus" role="status">Проверяю состояние…</div>');
  for(const [key,label,spec] of schema[tab]){
+  if(spec==="priority"){
+   main.insertAdjacentHTML("beforeend",'<section class="priority"><strong>Музыка стримера · автопауза</strong><small>Отметь свои плееры. На паузу встанет первый из тех, где играет музыка. Плеер реквестов оставь выключенным.</small><div id="priorityList"></div></section>');
+   const box=main.lastElementChild;
+   button(box,"Обновить список",()=>send("refresh"));
+   drawPlayers();continue;
+  }
   const group=Object.values(cfg).find(obj=>Object.hasOwn(obj,key));
   const value=group[key], row=document.createElement("label");
   const caption=document.createElement("span");caption.textContent=label;row.append(caption);main.append(row);
@@ -83,9 +120,9 @@ function render(tab){
   const row=document.createElement("div");row.className="actions";main.append(row);
   button(row,"Сохранить и подключить Tearin Bot",()=>save(true)).className="primary";
   button(row,"Копировать ключ",()=>send("key"));button(row,"Сбросить очередь",()=>send("clear"));
-  main.append(document.createElement("small"));send("status")
+  send("status");send("refresh")
  }
- if(tab==="Twitch"||tab==="Основное")button(main,"Обновить список плееров",()=>send("players"))
+ if(tab==="Основное")button(main,"Обновить список плееров",()=>send("players"))
 }
 function receive(kind,v){
  if(kind==="init"){
@@ -94,9 +131,10 @@ function receive(kind,v){
   for(const name of [...Object.keys(schema),"Информация"])button($("nav"),name,()=>render(name));
   render(v.about?"Информация":active)
  }else if(kind==="about")render("Информация");
- else if(kind==="status"){if(active==="Twitch")$("main small").textContent=v}
+ else if(kind==="status"){if(active==="Twitch"&&$("#botStatus").textContent!==v)$("#botStatus").textContent=v}
  else if(kind==="refresh"){
   players=v;
+  drawPlayers();
   for(const field of main.querySelectorAll("select.player")){
    const chosen=field.value;
    field.replaceChildren(...[...new Set(["",...players,chosen])].map(p=>new Option(p||"Автоматически",p)));

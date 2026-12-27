@@ -608,6 +608,14 @@
       background-repeat:no-repeat;
       pointer-events:none;
     }
+    .card.switching .cover-bg {
+      filter: blur(14px);
+      transition: filter 220ms ease;
+    }
+    .card.switching :is(.meta,.lyrics-wrap,.requester,.progress-bar,.clock) {
+      opacity: 0;
+      transition: opacity 120ms ease;
+    }
   </style>
 </head>
 <body>
@@ -1445,47 +1453,57 @@
 
     function currentPosition(now) {
       const elapsed = state.isPlaying ? Math.max(0, now - state.lastUpdatedTs) * state.playbackRate : 0;
-      const pos = Math.max(0, state.positionMs + elapsed);
+      const correction = state.correction || 0;
+      const slew = Math.sign(correction) * Math.min(Math.abs(correction), elapsed * .18);
+      const pos = Math.max(0, state.positionMs + elapsed + slew);
       return state.durationMs > 0 ? Math.min(state.durationMs, pos) : pos;
     }
 
-    function updateTimeline(timeline, playback, changed, sameSource) {
+    function updateTimeline(timeline, playback, changed, sameSource, request = false) {
       const now = Date.now();
       const start = timeline.StartTime || 0;
       const duration = Math.max(0, (timeline.EndTime || 0) - start);
       const position = Math.max(0, (timeline.Position || 0) - start);
       const stamp = parsePythonIso(timeline.LastUpdatedTime);
       const playing = Number(playback.PlaybackStatus) === 4;
-      const rate = typeof playback.PlaybackRate === "number" ? playback.PlaybackRate : 1;
+      const rate = playback.PlaybackRate > 0 ? playback.PlaybackRate : 1;
       const sample = state.lastSample;
-
-      // SMTC can publish new metadata before the previous timeline is replaced.
-      // Keep a local clock across identical polls until the player catches up.
-      if (changed) {
-        state.switchedAt = sameSource ? now : 0;
-        state.waitingForStart = sameSource;
-        state.positionMs = 0;
-        state.lastUpdatedTs = now;
-      } else if (playing !== state.isPlaying || rate !== state.playbackRate) {
-        state.positionMs = currentPosition(now);
-        state.lastUpdatedTs = now;
-      }
-
       const repeated = sample && sample.stamp === stamp && sample.position === position;
-      const stale = state.switchedAt && stamp && stamp < state.switchedAt - CONFIG.pollIntervalMs * 2;
-      const nearEnd = duration > 0 && position >= duration - 1500 && position > 0;
-      const ahead = position > now - state.switchedAt + 3000;
-      const previousTrack = state.waitingForStart && (repeated || nearEnd ||
-        (ahead && (changed || Math.abs(position - sample.position) < 3000)));
-      if (!previousTrack && !stale && (changed || !repeated)) {
-        state.waitingForStart = false;
-        state.positionMs = position;
-        const age = Math.max(0, now - stamp);
-        const pastEnd = duration > 0 && position + age * rate > duration;
-        state.lastUpdatedTs = playing && stamp && !pastEnd ? Math.min(now, stamp) : now;
+      const local = changed ? 0 : currentPosition(now);
+      const transportChanged = playing !== state.isPlaying || rate !== state.playbackRate;
+      if (changed) {
+        state.switchedAt = now;
+        // An identified request carries its own clock. Windows may still
+        // supply the last song's timeline when only its metadata has changed.
+        const oldTail = sample && duration > 0 && position >= duration - 1500 &&
+          Math.abs(position - sample.position) < 1500 && duration === state.durationMs;
+        state.waitingForStart = sameSource && (!request || oldTail);
       }
-      state.lastSample = { stamp, position };
-      state.durationMs = duration;
+      const stale = stamp && (state.waitingForStart
+        ? stamp < state.switchedAt - CONFIG.pollIntervalMs * 2
+        : !changed && sample?.stamp && stamp < sample.stamp);
+      const previousEnd = duration && position >= duration - 1500 && position > 0;
+      const previousTrack = state.waitingForStart && (repeated || (previousEnd && now-state.switchedAt < 3000) ||
+        (changed && sample && position > 3000 && Math.abs(position - sample.position) < 1500 &&
+          (!stamp || stamp === sample.stamp)));
+      if (changed || transportChanged) {
+        state.positionMs = local;
+        state.lastUpdatedTs = now;
+        state.correction = 0;
+      }
+      if (!previousTrack && !stale && (changed || !repeated)) {
+        const age = playing && stamp ? Math.max(0, now - stamp) * rate : 0;
+        const target = duration && position + age > duration ? position : position + age;
+        const error = target - local;
+        const snap = changed || state.waitingForStart || transportChanged ||
+          !playing || playback.Seek || Math.abs(error) >= 1500;
+        state.positionMs = snap ? target : local;
+        state.correction = snap || Math.abs(error) < 40 ? 0 : error;
+        state.lastUpdatedTs = now;
+        state.waitingForStart = false;
+      }
+      if (changed || !stale) state.lastSample = {stamp, position};
+      if (!stale || changed) state.durationMs = duration;
       state.isPlaying = playing;
       state.playbackRate = rate;
     }
@@ -1500,6 +1518,7 @@
 
     function hideSession() {
       cancelLoadingTimeout();
+      els.card.classList.remove("switching");
       state.hasSession = false;
       state.isPlaying = false;
       updateVisibility();
@@ -1514,12 +1533,37 @@
       loadingTimer = setTimeout(hideSession, LOAD_GRACE_MS);
     }
 
-    let polling = false;
+    let polling = false, refreshPending = false, watching = false;
+    async function watchChanges(revision) {
+      watching = true;
+      try {
+        while (true) {
+          const next = await fetchJson(API_BASE + "/changes?" + revision, AbortSignal.timeout(22000));
+          if (!Number.isSafeInteger(next)) break;
+          if (next !== revision) {
+            revision = next;
+            if (polling) refreshPending = true;
+            else pollSmtc();
+          }
+        }
+      } catch {
+        // The regular poll keeps working during reconnects and on older servers.
+      } finally {
+        setTimeout(() => { watching = false; }, 3000);
+      }
+    }
     async function pollSmtc() {
       if (polling) return;
       polling = true;
       try {
         const data = await fetchJson(API_URL);
+        if (!watching && Number.isSafeInteger(data.revision)) watchChanges(data.revision);
+        if (data.request_switching && state.hasSession && state.requestId != null) {
+          els.cardWrap.querySelector(".outgoing")?.remove();
+          els.card.classList.add("switching");
+          waitForTrack();
+          return;
+        }
         const session = pickSession(data);
 
         if (Number(data?.song_request?.playback_info?.PlaybackStatus) === 5 &&
@@ -1546,7 +1590,12 @@
         const album = media.AlbumTitle || "";
         const source = session.source_app_id || "";
         const lyricsKey = JSON.stringify([source, artist, title, album, media.TrackNumber || 0]);
-        const newKey = session.request_id ? JSON.stringify([session.request_id, lyricsKey]) : lyricsKey;
+        const requestId = session.request_id ?? null;
+        const sameSong = state.sourceId === source && state.requestId === requestId &&
+          state.lyricArgs?.[1] === title && (requestId != null ||
+            !artist || !state.lyricArgs[2] || state.lyricArgs[2] === artist);
+        const newKey = sameSong ? state.trackKey :
+          requestId != null ? JSON.stringify([requestId, lyricsKey]) : lyricsKey;
         const atEnd = state.durationMs > 0 && currentPosition(Date.now()) >= state.durationMs - 1500;
         if (statusVal === 5 && !CONFIG.showWhilePaused && (newKey !== state.trackKey || atEnd)) {
           waitForTrack();
@@ -1556,8 +1605,10 @@
         const art = media.Thumbnail || "";
         const thumb = trackCover(session, newKey, art.startsWith("/covers/") ? API_BASE + art : art, artist + title);
         const changed = newKey !== state.trackKey;
-        if (changed) fadePreviousTrack();
-        updateTimeline(timeline, playback, changed, state.hasSession && source === state.sourceId);
+        const transitioning = els.card.classList.contains("switching");
+        if (changed && !transitioning) fadePreviousTrack();
+        els.card.classList.remove("switching");
+        updateTimeline(timeline, playback, changed, state.hasSession && source === state.sourceId, requestId != null);
         state.sourceId = source;
         state.requestId = session.request_id ?? null;
         state.hasSession = true;
@@ -1578,6 +1629,11 @@
           renderLyricsLines("none", []);
           state.lyricArgs = [newKey, title, artist, album, state.waitingForStart ? 0 : state.durationMs];
           loadLyrics(...state.lyricArgs);
+        } else if (artist && state.lyricArgs?.[2] !== artist) {
+          els.artist.textContent = artist;
+          state.lyricArgs = [newKey, title, artist, album, state.durationMs];
+          lyricsCache.delete(newKey);
+          loadLyrics(...state.lyricArgs);
         }
 
         updateVisibility();
@@ -1586,6 +1642,10 @@
         waitForTrack();
       } finally {
         polling = false;
+        if (refreshPending) {
+          refreshPending = false;
+          queueMicrotask(pollSmtc);
+        }
       }
     }
 

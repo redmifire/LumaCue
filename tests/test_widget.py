@@ -78,7 +78,7 @@ class WidgetTest(unittest.TestCase):
                 result = subprocess.run([
                     str(chrome), "--headless", "--no-first-run", "--disable-background-networking",
                     "--disable-extensions", "--disable-sync", "--disable-gpu",
-                    f"--user-data-dir={self.folder / 'chrome'}", "--virtual-time-budget=5000",
+                    f"--user-data-dir={self.folder / 'chrome'}", "--virtual-time-budget=9000",
                     "--dump-dom", f"http://127.0.0.1:{server.server_port}/test",
                 ], capture_output=True, timeout=30)
             finally:

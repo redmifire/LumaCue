@@ -54,7 +54,7 @@
   "Twitch": [
     ["enabled", "Принимать реквесты", null],
     ["mode", "Сервис", ["Tearin Bot", "HTTP", "Chat + SMTC", "Nightbot"]],
-    ["player", "Музыка стримера", "player"],
+    ["players", "Музыка стримера", "priority"],
     ["request_player", "Плеер заказа (необязательно)", "player"],
     ["pause_on_enqueue", "Ставить на паузу при добавлении в очередь", null],
     ["nightbot_token", "Токен Nightbot", null],

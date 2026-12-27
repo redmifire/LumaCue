@@ -181,6 +181,19 @@
     animationLoop(performance.now());
   }
   const previous = now;
+  for (const isRequest of [false, true]) {
+    const sample = (position, changed) => updateTimeline({
+      Position:position, EndTime:180000, LastUpdatedTime:new Date(now).toISOString()
+    }, {PlaybackStatus:4}, changed, true, isRequest);
+    sample(130000, true);
+    for (let i=0; i<7; i++) {
+      now += 750;
+      const actual = 7000 + i*750;
+      sample(actual, i===0);
+      check(currentPosition(now)===actual, "late start stayed behind playback");
+    }
+  }
+  now = previous;
   await poll("A", 99000, previous);
   CONFIG.theme = "cassette";
   applyVisualConfig();
@@ -213,6 +226,16 @@
   check(state.activeIndex === 1, "second line timestamp");
   await poll("B", 65000, now, 120000);
   check(state.activeIndex === 2, "seek");
+  now += 500;
+  await poll("B", 65000, now, 120000);
+  check(currentPosition(now)===65500,"backward jitter");
+  now += 500;
+  check(currentPosition(now)>65500 && currentPosition(now)<66000,"soft clock correction");
+  await poll("B", 64000, now-1500, 120000);
+  check(currentPosition(now)>65500,"late sample was applied");
+  await poll("B", 15000, now, 120000);
+  check(state.activeIndex===0 && currentPosition(now)===15000,"seek backwards");
+  await poll("B", 65000, now, 120000);
   session.playback_info.PlaybackStatus = 5;
   await poll("B", 65000, now, 120000);
   now += 5000;
@@ -262,6 +285,19 @@
   await pollSmtc();
   check(timer !== null && loadingTimer === timer && isCurrentlyVisible, "request gap restarted timeout");
   check(currentPosition(now) === frozen && state.trackKey === beforeGap, "loading advanced old song");
+  check(!els.card.classList.contains("switching"),"buffering caused blur");
+  gap={request_switching:true,sessions:[]};
+  await pollSmtc();
+  check(els.card.classList.contains("switching") && isCurrentlyVisible,"missing request transition");
+  const repeatedRequest={...request,request_id:"19", timeline_properties:{Position:21200,EndTime:100000,LastUpdatedTime:new Date(now).toISOString()}};
+  lyricsCache.set(JSON.stringify(["19",JSON.parse(beforeGap)[1]]),lyricsCache.get(beforeGap));
+  gap={song_request:repeatedRequest};
+  await pollSmtc();
+  check(!els.card.classList.contains("switching") && currentPosition(now)===21200 && state.activeIndex===1,"late request sync");
+  repeatedRequest.media_properties={...request.media_properties,Artist:"Late artist"};
+  const stable=state.trackKey;
+  await pollSmtc();
+  check(state.trackKey===stable && currentPosition(now)===21200 && els.artist.textContent==="Late artist","late artist clock reset");
   gap = {song_request:request};
   await pollSmtc();
   check(isCurrentlyVisible && state.isPlaying && loadingTimer === null, "request failed to resume");

@@ -6,17 +6,20 @@ struct FakePlayer {
     paused: bool,
     commands: Vec<bool>,
     title: String,
-    offline: bool,
 }
 impl Player for FakePlayer {
-    fn control(&mut self, source: &str, resume: bool) -> Result<bool> {
-        assert_eq!(source, "Streamer");
-        if self.offline || resume != self.paused {
-            return Ok(false);
+    fn order(&mut self, players: Vec<String>) {
+        assert_eq!(players, ["Streamer"]);
+        if !self.paused {
+            self.paused = true;
+            self.commands.push(false)
         }
-        self.paused = !resume;
-        self.commands.push(resume);
-        Ok(true)
+    }
+    fn release(&mut self) {
+        if self.paused && self.commands.last() == Some(&false) {
+            self.paused = false;
+            self.commands.push(true)
+        }
     }
     fn read(&mut self) -> Value {
         json!({"sessions":[{"source_app_id":"Browser","media_properties":{"Title":self.title},"playback_info":{"PlaybackStatus":4}}]})
@@ -71,7 +74,7 @@ fn tearin_pauses_before_metadata_arrives() -> Result<()> {
     Ok(())
 }
 #[test]
-fn tearin_preserves_id_and_seek_and_retries_resume() -> Result<()> {
+fn tearin_preserves_id_and_seek_and_releases() -> Result<()> {
     let mut p = FakePlayer::default();
     let mut q = Queue::default();
     let cfg = requests();
@@ -90,11 +93,58 @@ fn tearin_preserves_id_and_seek_and_retries_resume() -> Result<()> {
     q.tearin(json!({"user":"","title":"","waiting":false}), &cfg, &mut p)?;
     q.tick(&cfg, &mut p)?;
     assert!(p.paused);
-    p.offline = true;
     q.clear(&mut p);
-    p.offline = false;
     q.tick(&cfg, &mut p)?;
     assert_eq!(p.commands, [false, true]);
+    Ok(())
+}
+#[test]
+fn repeated_order_and_clock_only_seek() -> Result<()> {
+    let mut p = FakePlayer::default();
+    let mut q = Queue::default();
+    let cfg = requests();
+    let mut msg =
+        json!({"user":"Guest","title":"Test","waiting":false,"play_id":"1","position":18});
+    q.tearin(msg.clone(), &cfg, &mut p)?;
+    let first = snapshot(&mut q);
+    assert_eq!(first["timeline_properties"]["Position"], 18000);
+    q.tearin(msg.clone(), &cfg, &mut p)?;
+    assert_eq!(
+        first["timeline_properties"],
+        snapshot(&mut q)["timeline_properties"]
+    );
+    msg["seek"] = json!(true);
+    msg["position"] = json!(0);
+    q.tearin(msg.clone(), &cfg, &mut p)?;
+    let seek = snapshot(&mut q);
+    assert_eq!(seek["request_id"], first["request_id"]);
+    assert_eq!(seek["playback_info"]["Seek"], true);
+    msg["play_id"] = json!("2");
+    q.tearin(msg, &cfg, &mut p)?;
+    assert_ne!(snapshot(&mut q)["request_id"], first["request_id"]);
+    q.tearin(
+        json!({"user":"","title":"","waiting":true,"switching":true}),
+        &cfg,
+        &mut p,
+    )?;
+    let mut v = json!({"sessions":[]});
+    q.overlay(&mut v, &cfg);
+    assert_eq!(v["request_switching"], true);
+    assert!(v["song_request"].is_null());
+    assert_eq!(p.commands, [false]);
+    Ok(())
+}
+#[test]
+fn tearin_fallback_freezes_during_pause() -> Result<()> {
+    let mut p = FakePlayer::default();
+    let mut q = Queue::default();
+    let mut msg =
+        json!({"user":"Guest","title":"Test","waiting":false,"playing":false,"position":16});
+    q.tearin(msg.clone(), &requests(), &mut p)?;
+    msg.as_object_mut().unwrap().remove("position");
+    msg["playing"] = json!(true);
+    q.tearin(msg, &requests(), &mut p)?;
+    assert_eq!(snapshot(&mut q)["timeline_properties"]["Position"], 16000);
     Ok(())
 }
 #[test]
@@ -158,4 +208,63 @@ fn widget_has_no_private_fields() {
     assert!(!v.to_string().contains("private"));
     assert!(font_path("../settings.ini").is_none());
     assert!(font_path("../test.ttf").is_none());
+}
+
+#[test]
+fn legacy_selection_and_priority_exclude_request_source() {
+    let mut cfg = requests();
+    migrate_players(&mut cfg);
+    assert_eq!(cfg["players"], json!(["Streamer"]));
+    cfg["players"] = json!(["Zen", "Browser", "App", "Zen"]);
+    assert_eq!(allowed_players(&cfg), ["Zen", "App"]);
+}
+
+#[test]
+fn tearin_holds_across_long_switch_and_resumes_once_on_confirmed_end() -> Result<()> {
+    let mut q = Queue::default();
+    let mut p = FakePlayer::default();
+    let cfg = requests();
+    q.tearin(
+        json!({"user":"Guest","title":"A","waiting":true}),
+        &cfg,
+        &mut p,
+    )?;
+    q.tearin(
+        json!({"user":"","title":"","waiting":false,"switching":true}),
+        &cfg,
+        &mut p,
+    )?;
+    q.tick(&cfg, &mut p)?;
+    q.tearin(
+        json!({"user":"Guest","title":"B","waiting":false,"playing":false}),
+        &cfg,
+        &mut p,
+    )?;
+    q.tick(&cfg, &mut p)?;
+    assert_eq!(p.commands, [false]);
+    for _ in 0..2 {
+        q.tearin(
+            json!({"user":"Guest","title":"B","waiting":false,"finished":true}),
+            &cfg,
+            &mut p,
+        )?;
+    }
+    assert_eq!(p.commands, [false, true]);
+    Ok(())
+}
+
+#[test]
+fn reset_ignores_stale_tearin_heartbeat_until_new_order() -> Result<()> {
+    let mut q = Queue::default();
+    let mut p = FakePlayer::default();
+    let cfg = requests();
+    let mut msg = json!({"user":"Guest","title":"A","play_id":"1","waiting":false,"playing":true});
+    q.tearin(msg.clone(), &cfg, &mut p)?;
+    q.reset(&mut p);
+    q.tearin(msg.clone(), &cfg, &mut p)?;
+    assert_eq!(p.commands, [false, true]);
+    msg["play_id"] = json!("2");
+    q.tearin(msg, &cfg, &mut p)?;
+    assert_eq!(p.commands, [false, true, false]);
+    Ok(())
 }

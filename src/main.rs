@@ -8,6 +8,7 @@ use std::{
     thread,
     time::{Duration, Instant},
 };
+mod autopause;
 mod desktop;
 mod media;
 mod profile;
@@ -41,11 +42,15 @@ impl App {
                 matches!(text(&cfg["mode"]), "HTTP" | "Chat + SMTC"),
                 "Режим HTTP отключён"
             );
-            self.queue.event(v, cfg, &mut self.media)
+            self.queue.event(v, cfg, &mut self.media)?;
+            server::changed();
+            Ok(())
         }
     }
     fn playing(&mut self, inline: bool) -> Value {
+        let revision = server::revision();
         let mut v = self.media.read();
+        v["revision"] = json!(revision);
         v["app_version"] = json!(VERSION);
         v["os"] = json!("Windows");
         self.queue.overlay(&mut v, &self.cfg["REQUESTS"]);

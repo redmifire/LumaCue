@@ -179,5 +179,76 @@ const panelTests = (async () => {
   await Promise.resolve();
   if (packets.at(-1).user !== "Alice" || packets.at(-1).title !== "First")
     throw Error("No immediate playback notification");
+  const firstId=packets.at(-1).play_id;
+  const counter=document.createElement("time");
+  counter.textContent="0:12 / 3:00";
+  block.append(counter);
+  await Promise.resolve();
+  if(packets.at(-1).position!==12 || packets.at(-1).duration!==180)
+    throw Error("Desktop clock missing");
+  block.querySelector("b").textContent="@Bob";
+  await Promise.resolve();
+  if(!packets.at(-1).switching || packets.at(-1).title)throw Error("Mixed old title and new user");
+  block.querySelector(".current span").textContent="Second";
+  counter.textContent="0:01 / 2:00";
+  await Promise.resolve();
+  const second=packets.at(-1);
+  if(second.user!=="Bob" || second.title!=="Second" || second.play_id===firstId || second.position!==1)
+    throw Error("Split fields failed");
+  media.ended=false;
+  media.paused=false;
+  media.currentTime=41;
+  block.append(media);
+  media.dispatchEvent(new Event("playing"));
+  if(packets.at(-1).position!==41 || packets.at(-1).duration!==90)
+    throw Error("Clock overrode real media");
+  media.currentTime=0;
+  media.dispatchEvent(new Event("seeked"));
+  if(packets.at(-1).play_id!==second.play_id || !packets.at(-1).seek)
+    throw Error("Seek mistaken for new request");
+  media.ended=true;
+  media.dispatchEvent(new Event("ended"));
+  if(!packets.at(-1).switching)throw Error("Missing end transition");
+  media.ended=false;
+  media.dispatchEvent(new Event("playing"));
+  await new Promise(resolve=>setTimeout(resolve,510));
+  if(packets.at(-1).play_id===second.play_id || packets.at(-1).title!=="Second")
+    throw Error("Repeated request lost");
+  media.paused=true;
+  media.currentTime=20;
+  media.dispatchEvent(new Event("pause"));
+  if(packets.at(-1).playing!==false || packets.at(-1).finished)throw Error("Pause ended the queue");
+  media.ended=true;
+  media.dispatchEvent(new Event("ended"));
+  await new Promise(resolve=>setTimeout(resolve,560));
+  if(!packets.at(-1).finished || packets.at(-1).waiting)throw Error("Stale labels kept queue alive");
+  media.remove();
+  block.querySelector("b").textContent="@Carol";
+  block.querySelector(".current span").textContent="Third";
+  counter.textContent="1:59 / 2:00";
+  await Promise.resolve();
+  if(packets.at(-1).finished)throw Error("Clock finished early");
+  counter.textContent="2:00 / 2:00";
+  await Promise.resolve();
+  await new Promise(resolve=>setTimeout(resolve,700));
+  counter.textContent="2:00 / 2:00";
+  await Promise.resolve();
+  await new Promise(resolve=>setTimeout(resolve,530));
+  if(!packets.at(-1).finished)throw Error("Clock-only end missed");
+  counter.textContent="0:02 / 1:00";
+  block.querySelector("b").textContent="@Next";
+  block.querySelector(".current span").textContent="Fourth";
+  list.querySelector("span").textContent="Next order";
+  await Promise.resolve();
+  media.ended=false;media.paused=false;
+  block.append(media);
+  media.dispatchEvent(new Event("playing"));
+  media.ended=true;
+  media.dispatchEvent(new Event("ended"));
+  list.querySelector("span").textContent="Очередь пуста";
+  block.querySelector("b").textContent="";
+  await new Promise(resolve=>setTimeout(resolve,560));
+  if(packets.at(-1).finished || !packets.at(-1).switching)
+    throw Error("Loading the next order ended the queue");
   block.remove();
 })();

@@ -15,6 +15,7 @@ type Pictures = Arc<Mutex<VecDeque<(String, String, Arc<[u8]>, Instant)>>>;
 
 #[derive(Default)]
 pub struct Media {
+    pub controller: Option<autopause::Controller>,
     manager: Option<Manager>,
     pub pictures: Pictures,
     snapshot: Arc<Mutex<Value>>,
@@ -30,12 +31,33 @@ pub fn init() {
 fn source(s: &Session) -> String {
     s.SourceAppUserModelId().unwrap_or_default().to_string()
 }
+fn jumped(prev: &Value, next: &Value) -> bool {
+    let a = &prev["timeline_properties"];
+    let b = &next["timeline_properties"];
+    if a["Position"] == b["Position"] {
+        return false;
+    }
+    let at = |t: &Value| {
+        chrono::DateTime::parse_from_rfc3339(text(&t["LastUpdatedTime"]))
+            .ok()
+            .map(|t| t.timestamp_millis())
+    };
+    let delta = b["Position"].as_f64().unwrap_or(0.) - a["Position"].as_f64().unwrap_or(0.);
+    let elapsed = match (at(a), at(b)) {
+        (Some(t1), Some(t2)) if prev["playback_info"]["PlaybackStatus"] == 4 => {
+            (t2 - t1) as f64 * prev["playback_info"]["PlaybackRate"].as_f64().unwrap_or(1.)
+        }
+        _ => 0.,
+    };
+    (delta - elapsed).abs() >= 1500.
+}
 impl Media {
     pub fn start() -> Self {
         // Coalesce simultaneous OBS clients. Only one batch publishes at a time,
         // so an older batch cannot replace a newer snapshot.
         let (wake, requests) = sync_channel(1);
         let reader = Self {
+            controller: Some(autopause::Controller::start()),
             snapshot: Arc::new(Mutex::new(json!({"sessions":[]}))),
             wake: Some(wake),
             ..Default::default()
@@ -52,13 +74,33 @@ impl Media {
                 if last.is_some_and(|t| t.elapsed() < Duration::from_millis(300)) {
                     continue;
                 }
-                if let Ok(value) = worker.collect() {
-                    *worker.snapshot.lock().unwrap() = value;
-                } else {
+                let value = worker.collect().unwrap_or_else(|_| {
                     worker.manager = None;
-                    *worker.snapshot.lock().unwrap() = json!({"sessions":[]});
-                }
+                    json!({"sessions":[]})
+                });
+                let mut old = worker.snapshot.lock().unwrap();
+                let changed = old["current_session_id"] != value["current_session_id"]
+                    || old["sessions"].as_array().unwrap().len()
+                        != value["sessions"].as_array().unwrap().len()
+                    || value["sessions"]
+                        .as_array()
+                        .unwrap()
+                        .iter()
+                        .enumerate()
+                        .any(|(i, s)| {
+                            let prev = &old["sessions"][i];
+                            prev["source_app_id"] != s["source_app_id"]
+                                || prev["media_properties"]["Title"]
+                                    != s["media_properties"]["Title"]
+                                || prev["playback_info"]["PlaybackStatus"]
+                                    != s["playback_info"]["PlaybackStatus"]
+                                || jumped(prev, s)
+                        });
+                *old = value;
                 last = Some(Instant::now());
+                if changed {
+                    server::changed()
+                }
             }
         });
         reader
@@ -68,27 +110,6 @@ impl Media {
             self.manager = Some(Manager::RequestAsync()?.join()?);
         }
         Ok(self.manager.clone().unwrap())
-    }
-    pub fn control(&mut self, name: &str, resume: bool) -> Result<bool> {
-        if name.is_empty() {
-            return Ok(false);
-        }
-        let mut found = self
-            .manager()?
-            .GetSessions()?
-            .into_iter()
-            .filter(|s| source(s) == name);
-        let Some(s) = found.next() else {
-            return Ok(false);
-        };
-        ensure!(found.next().is_none(), "Несколько сеансов одного плеера");
-        let status = s.GetPlaybackInfo()?.PlaybackStatus()?.0;
-        Ok(match (resume, status) {
-            (true, 4) => true,
-            (true, 3 | 5) => s.TryPlayAsync()?.join()?,
-            (false, 4) => s.TryPauseAsync()?.join()?,
-            _ => false,
-        })
     }
     fn cover(
         &self,

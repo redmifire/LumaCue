@@ -219,15 +219,26 @@ function readPlayback(result) {
   else if (navigator.mediaSession?.playbackState === "paused") result.playing = false;
   else if (navigator.mediaSession?.playbackState === "playing") result.playing = true;
   const clock = read("clock");
-  const match = clock.match(/\b(\d{1,2}:)?(\d{1,2}):(\d{2})\b/);
-  if (!match) return;
-  const value = Number(match[1]?.slice(0,-1) || 0)*3600 + Number(match[2])*60 + Number(match[3]);
+  const times = [...clock.matchAll(/\b(?:(\d{1,2}):)?(\d{1,2}):(\d{2})\b/g)]
+    .map(m => Number(m[1] || 0)*3600 + Number(m[2])*60 + Number(m[3]));
+  if (!times.length || /^\s*[-−]/.test(clock)) return;
+  const [value, duration] = times;
+  if (desktop) {
+    result.position = value;
+    if (duration > 0 && duration >= value) result.duration = duration;
+  }
   const now = performance.now();
+  const resetAtEnd = value===0 && duration>0 && lastClock?.value>=duration-1 && result.playing===false;
   if (!lastClock || lastClock.value !== value) {
-    if (lastClock && action === undefined) result.playing = true;
-    lastClock = {value, since:now};
+    if (lastClock && action === undefined && !resetAtEnd) result.playing = true;
+    lastClock = {value, since:now, resetAtEnd};
   } else if (action === undefined && now - lastClock.since >= 2600) {
     result.playing = false;
+  }
+  if (desktop) {
+    if (lastClock.resetAtEnd || (duration>0 && value===duration &&
+        (result.playing===false || now-lastClock.since>=650))) result.finished=true;
+    else if(action===undefined && now-lastClock.since>=5000)result.uncertain=true;
   }
 }
 function snapshot() {
@@ -250,6 +261,7 @@ function snapshot() {
     media.length === 1 ? media[0] : null;
   if (player && Number.isFinite(player.currentTime)) {
     // Tearin may keep the last request's labels visible after playback ends.
+    if (player.ended && desktop) return {user:"",title:"",waiting,finished:true};
     if (player.ended || (player.paused && player.currentTime === 0 && lastPlayer === player))
       return {user:"", title:"", waiting};
     if (!player.paused || player.currentTime > 0) lastPlayer = player;
@@ -260,7 +272,7 @@ function snapshot() {
              (lastPlayer.paused && lastPlayer.readyState === 0))) {
     return {user:"", title:"", waiting};
   }
-  if (result.title && (!player || fields.control || fields.clock)) readPlayback(result);
+  if (result.title && !player) readPlayback(result);
   if (result.title) {
     const metadata = navigator.mediaSession?.metadata;
     result.artist = read("artist");

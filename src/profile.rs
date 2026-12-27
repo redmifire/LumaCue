@@ -71,6 +71,9 @@ pub fn load() -> Result<Value> {
                     s.to_ascii_lowercase().as_str(),
                     "true" | "yes" | "on" | "1"
                 )),
+                Value::Array(_) => {
+                    json!(serde_json::from_str::<Vec<String>>(s).unwrap_or_default())
+                }
                 Value::Number(n) if n.is_i64() => match s.parse::<i64>() {
                     Ok(x) => json!(x),
                     _ => continue,
@@ -93,11 +96,34 @@ pub fn load() -> Result<Value> {
             w[key] = json!((scale * w[key].as_f64().unwrap_or(1.)).clamp(0.5, 3.));
         }
     }
+    migrate_players(&mut cfg["REQUESTS"]);
     if text(&cfg["REQUESTS"]["token"]).is_empty() {
         cfg["REQUESTS"]["token"] = json!(token());
         save(&cfg)?;
     }
     Ok(cfg)
+}
+pub fn migrate_players(bot: &mut Value) {
+    let legacy = text(&bot["player"]).to_owned();
+    if bot["players"].as_array().is_none_or(Vec::is_empty) && !legacy.is_empty() {
+        bot["players"] = json!([legacy]);
+    }
+}
+pub fn allowed_players(bot: &Value) -> Vec<String> {
+    let mut ids = Vec::new();
+    let legacy = bot["players"].as_array().is_none_or(Vec::is_empty);
+    for id in bot["players"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .map(text)
+        .chain(legacy.then(|| text(&bot["player"])))
+    {
+        if !id.is_empty() && id != text(&bot["request_player"]) && !ids.iter().any(|s| s == id) {
+            ids.push(id.to_owned());
+        }
+    }
+    ids
 }
 pub fn port(cfg: &Value) -> u16 {
     cfg["SERVER"]["port"].as_f64().unwrap_or_default() as u16
@@ -132,8 +158,10 @@ pub fn save(cfg: &Value) -> Result<()> {
     if bot["enabled"] == true {
         ensure!(!text(&bot["token"]).trim().is_empty(), "Укажи ключ бота");
         ensure!(
-            text(&bot["player"]).is_empty() || bot["player"] != bot["request_player"],
-            "Выбери разные плееры"
+            bot["players"].as_array().is_some_and(|ids| ids
+                .iter()
+                .all(|id| !text(id).is_empty() && *id != bot["request_player"])),
+            "Убери плеер заказов из списка автопаузы"
         );
     }
     let tmp = data().join("settings.tmp");

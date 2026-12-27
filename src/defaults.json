@@ -7,6 +7,7 @@
   "REQUESTS": {
     "mode": "Tearin Bot",
     "player": "",
+    "players": [],
     "request_player": "",
     "enabled": false,
     "pause_on_enqueue": true,

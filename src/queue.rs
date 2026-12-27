@@ -1,11 +1,19 @@
 use crate::*;
 pub trait Player {
-    fn control(&mut self, source: &str, resume: bool) -> Result<bool>;
+    fn order(&mut self, players: Vec<String>);
+    fn release(&mut self);
     fn read(&mut self) -> Value;
 }
 impl Player for media::Media {
-    fn control(&mut self, source: &str, resume: bool) -> Result<bool> {
-        self.control(source, resume)
+    fn order(&mut self, players: Vec<String>) {
+        if let Some(c) = &self.controller {
+            c.hold(players)
+        }
+    }
+    fn release(&mut self) {
+        if let Some(c) = &self.controller {
+            c.release()
+        }
     }
     fn read(&mut self) -> Value {
         self.read()
@@ -16,11 +24,14 @@ impl Player for media::Media {
 pub struct Queue {
     active: Option<Value>,
     pending: Vec<Value>,
-    paused: Option<String>,
-    retry: Option<Instant>,
+    holding: bool,
+    had_order: bool,
+    uncertain: bool,
+    dismissed: Option<Value>,
     seen: Option<Instant>,
     empty: Option<Instant>,
     waiting: bool,
+    switching: bool,
     stopped: Option<Instant>,
     live: String,
     last_player: String,
@@ -36,43 +47,38 @@ fn valid_cover(url: &str) -> bool {
             .is_ok_and(|u| u.has_host() && u.username().is_empty() && u.password().is_none())
 }
 impl Queue {
-    fn pause(&mut self, cfg: &Value, media: &mut impl Player) -> Result<()> {
-        self.retry = None;
-        let name = text(&cfg["player"]);
-        if self.paused.is_none() && media.control(name, false)? {
-            self.paused = Some(name.into())
+    fn pause(&mut self, cfg: &Value, media: &mut impl Player, start: bool) {
+        if !self.holding || (start && self.had_order) {
+            media.order(allowed_players(cfg));
+            self.holding = true;
         }
-        Ok(())
-    }
-    fn resume(&mut self, media: &mut impl Player) {
-        let Some(name) = &self.paused else { return };
-        if media.control(name, true).unwrap_or(false) {
-            self.paused = None;
-            self.retry = None;
-            self.status = "Музыка восстановлена".into()
-        } else if self
-            .retry
-            .get_or_insert_with(Instant::now)
-            .elapsed()
-            .as_secs()
-            >= 15
-        {
-            self.paused = None;
-            self.retry = None;
-            self.status = "Проверь плеер стримера".into()
-        } else {
-            self.status = "Возвращаю музыку…".into()
-        }
+        self.had_order |= start;
     }
     pub fn clear(&mut self, media: &mut impl Player) {
+        if self.holding {
+            media.release()
+        }
+        if self.holding
+            || self.active.is_some()
+            || self.switching
+            || self.waiting
+            || self.empty.is_some()
+        {
+            server::changed()
+        }
         *self = Self {
-            paused: self.paused.take(),
-            retry: self.retry.take(),
             last_player: std::mem::take(&mut self.last_player),
             status: "Нет заявок".into(),
             ..Default::default()
         };
-        self.resume(media)
+    }
+    pub fn reset(&mut self, media: &mut impl Player) {
+        let dismissed = self
+            .active
+            .as_ref()
+            .map(|a| json!([a["user"], a["title"], a["play_id"]]));
+        self.clear(media);
+        self.dismissed = dismissed;
     }
     pub fn event(&mut self, mut msg: Value, cfg: &Value, media: &mut impl Player) -> Result<()> {
         let action = text(&msg["event"]).to_owned();
@@ -130,7 +136,7 @@ impl Queue {
             "Очередь заполнена"
         );
         if action == "start" || cfg["pause_on_enqueue"] == true {
-            self.pause(cfg, media)?;
+            self.pause(cfg, media, action == "start");
         }
         if action == "enqueue" {
             if let Some(i) = index {
@@ -161,14 +167,37 @@ impl Queue {
         msg["user"] = json!(text(&msg["user"]).trim().trim_start_matches('@'));
         msg["title"] = json!(text(&msg["title"]).trim());
         self.seen = Some(Instant::now());
+        if msg["finished"] == true && msg["waiting"] == false {
+            self.clear(media);
+            return Ok(());
+        }
+        if let Some(key) = &self.dismissed {
+            if *key == json!([msg["user"], msg["title"], msg["play_id"]]) {
+                return Ok(());
+            }
+            self.dismissed = None;
+        }
+        self.uncertain = msg["uncertain"] == true;
+        let previous_switch = self.switching;
         self.waiting = msg["waiting"] == true;
+        self.switching = msg["switching"] == true;
         if msg["title"] == "" || msg["user"] == "" {
-            self.active = None;
-            if self.waiting {
+            if self.active.take().is_some() || previous_switch != self.switching {
+                server::changed()
+            }
+            if self.waiting && cfg["pause_on_enqueue"] == true {
+                self.pause(cfg, media, false)
+            }
+            if self.switching || self.uncertain {
                 self.empty = None;
-                if cfg["pause_on_enqueue"] == true {
-                    self.pause(cfg, media)?
+                self.status = if self.uncertain {
+                    "Проверь очередь Tearin · доступен ручной сброс"
+                } else {
+                    "Переход к следующему заказу"
                 }
+                .into();
+            } else if self.waiting {
+                self.empty = None;
                 self.status = "Ожидание трека".into()
             } else {
                 self.empty.get_or_insert_with(Instant::now);
@@ -176,30 +205,76 @@ impl Queue {
             return Ok(());
         }
         self.empty = None;
-        if !self
-            .active
-            .as_ref()
-            .is_some_and(|a| a["user"] == msg["user"] && a["title"] == msg["title"])
-        {
+        let new_track = !self.active.as_ref().is_some_and(|a| {
+            a["user"] == msg["user"]
+                && a["title"] == msg["title"]
+                && (!msg["play_id"].is_string() || a["play_id"] == msg["play_id"])
+        });
+        if new_track {
             self.event(
                 json!({"event":"start","id":token(),"user":msg["user"],"title":msg["title"]}),
                 cfg,
                 media,
             )?;
         } else {
-            self.pause(cfg, media)?
+            self.pause(cfg, media, false)
         }
         let item = self.active.as_mut().unwrap();
+        if new_track {
+            item["play_id"] = msg["play_id"].clone();
+        }
+        let was_playing = item["playing"] != false;
         if msg["playing"].is_boolean() {
             item["playing"] = msg["playing"].clone();
         }
-        if let (Some(p), Some(d)) = (msg["position"].as_f64(), msg["duration"].as_f64())
-            && p >= 0.
-            && p <= d
-            && d <= 86400.
-            && msg["playing"].is_boolean()
+        let playing = item["playing"] != false;
+        let d = msg["duration"]
+            .as_f64()
+            .filter(|d| (0.0..=86400.).contains(d))
+            .unwrap_or_default();
+        let old = &item["timeline"];
+        let end = if d > 0. {
+            (d * 1000.) as u64
+        } else {
+            old["EndTime"].as_u64().unwrap_or_default()
+        };
+        if let Some(p) = msg["position"]
+            .as_f64()
+            .filter(|p| (0.0..=86400.).contains(p) && (d == 0. || *p <= d))
         {
-            item["timeline"] = json!({"Position":(p*1000.) as u64,"EndTime":(d*1000.) as u64,"LastUpdatedTime":stamp()});
+            let ms = (p * 1000.) as u64;
+            // A whole-second clock may repeat. Keep the time of its first observation.
+            if old["Position"] != ms
+                || was_playing != playing
+                || old["EndTime"] != end
+                || msg["seek"] == true
+            {
+                item["timeline"] = json!({"Position":ms,"EndTime":end,"LastUpdatedTime":stamp()});
+                item["seek"] = json!(msg["seek"] == true);
+            }
+            item["player_clock"] = json!(true);
+        } else if new_track || was_playing != playing {
+            let elapsed = if was_playing {
+                old["LastUpdatedTime"]
+                    .as_str()
+                    .and_then(|s| chrono::DateTime::parse_from_rfc3339(s).ok())
+                    .map(|t| {
+                        (chrono::Utc::now().timestamp_millis() - t.timestamp_millis()).max(0) as u64
+                    })
+                    .unwrap_or_default()
+            } else {
+                0
+            };
+            let pos = old["Position"].as_u64().unwrap_or_default() + elapsed;
+            item["timeline"] = json!({"Position":pos,"EndTime":end,"LastUpdatedTime":stamp()});
+        }
+        if new_track
+            || was_playing != playing
+            || msg["seek"] == true
+            || (!text(&msg["artist"]).is_empty() && item["artist"] != msg["artist"])
+            || (item["cover"] != msg["cover"] && valid_cover(text(&msg["cover"])))
+        {
+            server::changed()
         }
         if valid_cover(text(&msg["cover"])) {
             item["cover"] = msg["cover"].clone()
@@ -207,7 +282,9 @@ impl Queue {
         if !text(&msg["artist"]).is_empty() {
             item["artist"] = msg["artist"].clone()
         }
-        self.status = if item["playing"] == false {
+        self.status = if self.uncertain {
+            "Неясно, завершён ли заказ · проверь очередь Tearin"
+        } else if item["playing"] == false {
             "Tearin Bot · пауза"
         } else {
             "Tearin Bot · играет"
@@ -216,6 +293,9 @@ impl Queue {
         Ok(())
     }
     pub fn overlay(&mut self, v: &mut Value, cfg: &Value) {
+        if self.switching && self.active.is_none() {
+            v["request_switching"] = json!(true);
+        }
         let sessions = v["sessions"].as_array_mut().unwrap();
         let Some(item) = &self.active else {
             if !self.last_player.is_empty() {
@@ -228,19 +308,16 @@ impl Queue {
                     self.last_player.clear()
                 }
             }
-            if self.waiting
-                || self.empty.is_some()
-                || self.paused.is_some()
-                || !self.pending.is_empty()
-            {
+            if self.waiting || self.empty.is_some() || self.holding || !self.pending.is_empty() {
                 v["request_idle"] = json!(true);
             }
             return;
         };
+        let excluded = allowed_players(cfg);
         let candidates: Vec<_> = sessions
             .iter()
             .filter(|s| {
-                s["source_app_id"] != cfg["player"]
+                !excluded.iter().any(|id| id == text(&s["source_app_id"]))
                     && (if self.last_player.is_empty() {
                         text(&s["media_properties"]["Title"]).trim().to_lowercase()
                             == text(&item["title"]).to_lowercase()
@@ -255,7 +332,7 @@ impl Queue {
             .copied();
         let fallback = || {
             let mut candidates = sessions.iter().filter(|s| {
-                s["source_app_id"] != cfg["player"]
+                !excluded.iter().any(|id| id == text(&s["source_app_id"]))
                     && s["playback_info"]["PlaybackStatus"] == 4
                     && text(&s["media_properties"]["Title"]).trim().to_lowercase()
                         == text(&item["title"]).to_lowercase()
@@ -266,8 +343,14 @@ impl Queue {
             let matched = candidates.next()?;
             candidates.next().is_none().then_some(matched)
         };
-        let mut req = live
-            .filter(|s| !self.last_player.is_empty() && s["playback_info"]["PlaybackStatus"] == 4)
+        let matched_live = live.filter(|s| {
+            cfg["mode"] != "Tearin Bot"
+                || text(&s["media_properties"]["Title"]).trim().to_lowercase()
+                    == text(&item["title"]).to_lowercase()
+        });
+        let mut req = matched_live
+            .filter(|s| !self.last_player.is_empty() && s["playback_info"]["PlaybackStatus"] == 4 &&
+                item["player_clock"]!=true)
             .cloned()
             .unwrap_or_else(|| {
                 let timeline=item.get("timeline").cloned().unwrap_or_else(||json!({
@@ -278,7 +361,7 @@ impl Queue {
                 json!({
                     "source_app_id":"bot",
                     "media_properties":{"Title":item["title"],"Artist":item["artist"],"Thumbnail":item["cover"]},
-                    "playback_info":{"PlaybackStatus":4},
+                    "playback_info":{"PlaybackStatus":4,"Seek":item["seek"]==true},
                     "timeline_properties":timeline
                 })
             });
@@ -294,7 +377,8 @@ impl Queue {
         if item["playing"] == false
             || (cfg["mode"] == "Tearin Bot"
                 && item["playing"].is_null()
-                && live.is_some_and(|s| {
+                && item["player_clock"] != true
+                && matched_live.is_some_and(|s| {
                     matches!(s["playback_info"]["PlaybackStatus"].as_i64(), Some(3 | 5))
                 }))
         {
@@ -305,11 +389,17 @@ impl Queue {
         v["song_request"] = req;
     }
     pub fn tick(&mut self, cfg: &Value, media: &mut impl Player) -> Result<()> {
-        if self.retry.is_some() {
-            self.resume(media)
-        }
-        if self.seen.is_some_and(|t| t.elapsed().as_secs() > 90)
-            || self.empty.is_some_and(|t| t.elapsed().as_secs() >= 3)
+        if self.seen.is_some_and(|t| t.elapsed().as_secs() > 90) && self.holding {
+            self.status = "Нет связи с Tearin · проверь очередь или сбрось её вручную".into();
+        } else if self.switching
+            && self.holding
+            && self.seen.is_some_and(|t| t.elapsed().as_secs() >= 4)
+        {
+            self.status =
+                "Ожидание следующего заказа · если очередь пуста, нажми «Сбросить очередь»".into();
+        } else if self.empty.is_some_and(|t| t.elapsed().as_secs() >= 3)
+            && !self.switching
+            && !self.uncertain
         {
             self.clear(media)
         }

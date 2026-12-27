@@ -324,7 +324,10 @@ impl Desktop {
                 let cfg = &v["cfg"];
                 save(cfg)?;
                 let mut app = self.app.lock().unwrap();
-                if app.cfg["REQUESTS"] != cfg["REQUESTS"] {
+                if app.cfg["REQUESTS"]["mode"] != cfg["REQUESTS"]["mode"]
+                    || (app.cfg["REQUESTS"]["enabled"] == true
+                        && cfg["REQUESTS"]["enabled"] != true)
+                {
                     app.clear()
                 }
                 let restart = app.cfg["SERVER"] != cfg["SERVER"];
@@ -347,11 +350,38 @@ impl Desktop {
             }
             "players" | "refresh" => self.send(&name, self.players()),
             "clear" => {
-                self.app.lock().unwrap().clear();
+                let mut app = self.app.lock().unwrap();
+                let App { queue, media, .. } = &mut *app;
+                queue.reset(media);
+                drop(app);
                 self.note("Очередь сброшена")
             }
             "status" => {
-                let status = self.app.lock().unwrap().queue.status.clone();
+                let app = self.app.lock().unwrap();
+                let bot = &app.cfg["REQUESTS"];
+                let feedback = app
+                    .media
+                    .controller
+                    .as_ref()
+                    .map(|c| c.status())
+                    .unwrap_or_default();
+                let status = if bot["enabled"] != true {
+                    "Приём реквестов отключён".to_string()
+                } else if allowed_players(bot).is_empty() {
+                    "Выбери плеер для автопаузы и сохрани настройки".to_string()
+                } else {
+                    [app.queue.status.as_str(), feedback.as_str()]
+                        .into_iter()
+                        .filter(|s| !s.is_empty())
+                        .collect::<Vec<_>>()
+                        .join("\n")
+                };
+                drop(app);
+                let status = if status.is_empty() {
+                    "Ожидание заявок".to_string()
+                } else {
+                    status
+                };
                 self.send("status", json!(status))
             }
             "font" => {
@@ -506,7 +536,13 @@ pub fn run(app: Shared, url: String) -> Result<()> {
             }
             Event::LoopDestroyed => {
                 let _ = tray.set_visible(false);
-                ui.app.lock().unwrap().clear();
+                let mut app = ui.app.lock().unwrap();
+                app.clear();
+                let controller = app.media.controller.take();
+                drop(app);
+                if let Some(c) = controller {
+                    c.finish()
+                }
             }
             _ => {}
         }

@@ -1,7 +1,60 @@
 use crate::*;
 use std::io::Read;
+use std::sync::{
+    OnceLock,
+    atomic::{AtomicU64, Ordering},
+    mpsc::{self, RecvTimeoutError, SyncSender},
+};
 use subtle::ConstantTimeEq;
 use tiny_http::{Header, Method, Request, Response, Server};
+
+// One bounded long-poll dispatcher for all OBS sources. Never wait in the
+// two HTTP workers or hold the app lock while writing to a browser.
+static REV: AtomicU64 = AtomicU64::new(1);
+static NOTICES: OnceLock<SyncSender<Option<(Request, u64)>>> = OnceLock::new();
+pub fn revision() -> u64 {
+    REV.load(Ordering::Acquire)
+}
+pub fn changed() {
+    REV.fetch_add(1, Ordering::Release);
+    if let Some(tx) = NOTICES.get() {
+        let _ = tx.try_send(None);
+    }
+}
+fn start_notices() {
+    let (tx, rx) = mpsc::sync_channel(32);
+    if NOTICES.set(tx).is_err() {
+        return;
+    }
+    thread::spawn(move || {
+        let mut pending = Vec::new();
+        let mut deadline = Instant::now();
+        loop {
+            if pending.is_empty() {
+                deadline = Instant::now() + Duration::from_secs(15)
+            }
+            match rx.recv_timeout(deadline.saturating_duration_since(Instant::now())) {
+                Ok(Some((req, _))) if pending.len() >= 16 => {
+                    let _ = req.respond(Response::empty(503));
+                }
+                Ok(Some((req, rev))) => pending.push((req, rev)),
+                Err(RecvTimeoutError::Disconnected) => break,
+                _ => {}
+            }
+            let current = revision();
+            let expired = Instant::now() >= deadline;
+            for i in (0..pending.len()).rev() {
+                if expired || pending[i].1 != current {
+                    let (req, _) = pending.swap_remove(i);
+                    let mut res = Response::from_string(current.to_string());
+                    res.add_header(Header::from_bytes("Cache-Control", "no-store").unwrap());
+                    res.add_header(Header::from_bytes("Access-Control-Allow-Origin", "*").unwrap());
+                    let _ = req.respond(res);
+                }
+            }
+        }
+    });
+}
 fn header(req: &Request, name: &'static str) -> String {
     req.headers()
         .iter()
@@ -59,6 +112,17 @@ fn post(req: &mut Request, shared: &Shared, tearin: bool) -> u16 {
 }
 fn serve(mut req: Request, shared: &Shared) {
     let (path, query) = req.url().split_once('?').unwrap_or((req.url(), ""));
+    if path == "/changes" && req.method() == &Method::Get {
+        let rev = query.parse().unwrap_or(0);
+        if let Err(
+            mpsc::TrySendError::Full(Some((req, _)))
+            | mpsc::TrySendError::Disconnected(Some((req, _))),
+        ) = NOTICES.get().unwrap().try_send(Some((req, rev)))
+        {
+            let _ = req.respond(Response::empty(503));
+        }
+        return;
+    }
     let tearin = path == "/tearin";
     if req.method() == &Method::Post && matches!(path, "/requests" | "/tearin") {
         let code = post(&mut req, shared, tearin);
@@ -140,6 +204,7 @@ fn serve(mut req: Request, shared: &Shared) {
     let _ = req.respond(res);
 }
 pub fn start(host: &str, port: u16, app: Shared) -> Result<()> {
+    start_notices();
     let server = Arc::new(
         Server::http((host, port))
             .map_err(|e| anyhow::anyhow!("Проверь адрес {host} и порт {port}. {e}"))?,

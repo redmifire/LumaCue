@@ -51,6 +51,26 @@ fn ordered_requests_resume_only_after_last_end() -> Result<()> {
     Ok(())
 }
 #[test]
+fn tearin_pauses_before_metadata_arrives() -> Result<()> {
+    for enabled in [true, false] {
+        let mut p = FakePlayer::default();
+        let mut q = Queue::default();
+        let mut cfg = requests();
+        cfg["pause_on_enqueue"] = json!(enabled);
+        q.tearin(json!({"waiting":true,"title":"","user":""}), &cfg, &mut p)?;
+        assert_eq!(p.paused, enabled);
+        q.tearin(
+            json!({"waiting":false,"title":"A","user":"Alice"}),
+            &cfg,
+            &mut p,
+        )?;
+        assert_eq!(p.commands, [false]);
+        q.clear(&mut p);
+        assert_eq!(p.commands, [false, true]);
+    }
+    Ok(())
+}
+#[test]
 fn tearin_preserves_id_and_seek_and_retries_resume() -> Result<()> {
     let mut p = FakePlayer::default();
     let mut q = Queue::default();

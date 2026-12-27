@@ -12,8 +12,29 @@
   document.body.append(dock);
   let previous="",heartbeat=0;
   let interval;
+  // React in the same event loop turn, even when WebView2 throttles timers.
+  // Ignore unrelated changes such as the playback clock and progress bar.
+  const queueObserver = new MutationObserver(records => {
+    const selector = [fields.waiting, fields.user, fields.title].filter(Boolean).join(",");
+    if (!selector || !interval) return;
+    for (const change of records) {
+      const target = change.target.nodeType === 1 ? change.target : change.target.parentElement;
+      if (target?.closest(selector)) return report();
+      for (const node of change.addedNodes) {
+        if (node.nodeType === 1 && (node.matches(selector) || node.querySelector(selector)))
+          return report();
+      }
+      if (change.type === "attributes" && target.querySelector(selector)) return report();
+    }
+  });
+  const playbackEvents = ["play","playing","pause","ended"];
   function startReporting(){
-    if(!interval)interval=setInterval(report,750);
+    if(!interval){
+      interval=setInterval(report,750);
+      queueObserver.observe(document.body,{subtree:true,childList:true,characterData:true,
+        attributes:true,attributeFilter:["hidden","class"]});
+      for(const type of playbackEvents)document.addEventListener(type,report,true);
+    }
     report();
   }
   function action(label,fn){
@@ -42,6 +63,8 @@
   });
   action("Отключить",()=>{
     clearInterval(interval);
+    queueObserver.disconnect();
+    for(const type of playbackEvents)document.removeEventListener(type,report,true);
     interval=null;
     previous="";
     window.lumaCue("disconnect");

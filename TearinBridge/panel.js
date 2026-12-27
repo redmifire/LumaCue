@@ -308,6 +308,7 @@ async function connect(selected) {
   fields = selected;
   connected = true;
   if (desktop) saveQueue(selected.queueChoice || currentChoice());
+  if (desktop && typeof startReporting === "function") startReporting();
   return await update(true) || "Подключение…";
 }
 

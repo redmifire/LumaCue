@@ -152,4 +152,32 @@ const panelTests = (async () => {
   test.querySelector("li span").textContent = "Next track";
   if (!snapshot().waiting) throw Error("Lost next request");
   test.remove();
+
+  // Run the desktop bridge with the periodic fallback disabled.
+  const packets = [];
+  window.ipc = {postMessage: packet => packets.push(JSON.parse(packet))};
+  localStorage.setItem("lumacue.fields",JSON.stringify(savedFields));
+  localStorage.setItem("lumacue.connected","1");
+  localStorage.removeItem(queueKey);
+  const block = document.createElement("section");
+  block.innerHTML = '<ul class="queue"></ul><div class="current"><b></b><span></span></div>';
+  document.body.append(block);
+  {
+    const setInterval = () => -1;
+    /*desktop-panel*/
+  }
+  if (packets.length !== 1 || packets[0].waiting) throw Error("Initial desktop queue");
+  const list = block.querySelector("ul");
+  list.innerHTML = "<li><span>New request</span></li>";
+  await Promise.resolve();
+  if (!packets.at(-1).waiting) throw Error("No immediate enqueue notification");
+  list.querySelector("span").firstChild.data = "Очередь пуста";
+  await Promise.resolve();
+  if (packets.at(-1).waiting) throw Error("Queue text change missed");
+  block.querySelector("b").textContent = "@Alice";
+  block.querySelector(".current span").textContent = "First";
+  await Promise.resolve();
+  if (packets.at(-1).user !== "Alice" || packets.at(-1).title !== "First")
+    throw Error("No immediate playback notification");
+  block.remove();
 })();

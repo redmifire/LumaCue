@@ -21,6 +21,10 @@ def widget_test():
     checks = Path(__file__).with_name("widget.js").read_text(encoding="utf-8")
     panel = (ROOT / "TearinBridge" / "panel.js").read_text(encoding="utf-8")
     panel_test = Path(__file__).with_name("tearin.js").read_text(encoding="utf-8")
+    desktop = (ROOT / "src" / "tearin.js").read_text(encoding="utf-8")
+    desktop = desktop.replace('location.origin !== "https://tearin-bot.ru" || ', "")
+    desktop = desktop.replace("/*startup*/", '"restore"').replace("/*bridge*/", panel)
+    panel_test = panel_test.replace("/*desktop-panel*/", desktop)
     return html.split("    applyVisualConfig();\n    loadServerConfig()")[0] + panel_test.replace(
         "/*panel*/", panel) + checks + "</script></body></html>"
 

@@ -184,7 +184,7 @@ const panelTests = (async () => {
   counter.textContent="0:12 / 3:00";
   block.append(counter);
   await Promise.resolve();
-  if(packets.at(-1).position!==12 || packets.at(-1).duration!==180)
+  if(!packets.at(-1).coarse || !packets.at(-1).observed_ms || packets.at(-1).position!==12 || packets.at(-1).duration!==180)
     throw Error("Desktop clock missing");
   block.querySelector("b").textContent="@Bob";
   await Promise.resolve();
@@ -197,10 +197,11 @@ const panelTests = (async () => {
     throw Error("Split fields failed");
   media.ended=false;
   media.paused=false;
+  media.playbackRate=1.25;
   media.currentTime=41;
   block.append(media);
   media.dispatchEvent(new Event("playing"));
-  if(packets.at(-1).position!==41 || packets.at(-1).duration!==90)
+  if(packets.at(-1).rate!==1.25 || packets.at(-1).position!==41 || packets.at(-1).duration!==90)
     throw Error("Clock overrode real media");
   media.currentTime=0;
   media.dispatchEvent(new Event("seeked"));
@@ -250,5 +251,9 @@ const panelTests = (async () => {
   await new Promise(resolve=>setTimeout(resolve,560));
   if(packets.at(-1).finished || !packets.at(-1).switching)
     throw Error("Loading the next order ended the queue");
+  const countBeforeWake=packets.length;
+  document.dispatchEvent(new Event("resume"));
+  if(packets.length!==countBeforeWake+1 || !packets.at(-1).switching)
+    throw Error("Missing snapshot after WebView resumes");
   block.remove();
 })();

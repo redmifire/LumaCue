@@ -96,6 +96,12 @@ pub fn load() -> Result<Value> {
             w[key] = json!((scale * w[key].as_f64().unwrap_or(1.)).clamp(0.5, 3.));
         }
     }
+    cfg["WIDGET"]["lyrics_lines"] = json!(
+        cfg["WIDGET"]["lyrics_lines"]
+            .as_i64()
+            .unwrap_or(5)
+            .clamp(3, 7)
+    );
     migrate_players(&mut cfg["REQUESTS"]);
     if text(&cfg["REQUESTS"]["token"]).is_empty() {
         cfg["REQUESTS"]["token"] = json!(token());
@@ -153,6 +159,12 @@ pub fn save(cfg: &Value) -> Result<()> {
             .is_some_and(|p| (1..=65535).contains(&p))
             && !text(&cfg["SERVER"]["host"]).is_empty(),
         "Проверь адрес и порт"
+    );
+    ensure!(
+        cfg["WIDGET"]["lyrics_lines"]
+            .as_i64()
+            .is_some_and(|n| (3..=7).contains(&n)),
+        "Выбери от 3 до 7 строк"
     );
     let bot = &cfg["REQUESTS"];
     if bot["enabled"] == true {

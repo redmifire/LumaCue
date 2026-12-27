@@ -225,6 +225,7 @@ function readPlayback(result) {
   const [value, duration] = times;
   if (desktop) {
     result.position = value;
+    result.coarse = true;
     if (duration > 0 && duration >= value) result.duration = duration;
   }
   const now = performance.now();
@@ -266,6 +267,7 @@ function snapshot() {
       return {user:"", title:"", waiting};
     if (!player.paused || player.currentTime > 0) lastPlayer = player;
     result.position = player.currentTime;
+    if (desktop && player.playbackRate>0) result.rate = player.playbackRate;
     result.duration = player.duration;
     result.playing = !player.paused && !player.ended;
   } else if (lastPlayer && (!lastPlayer.isConnected || lastPlayer.ended ||
@@ -482,6 +484,7 @@ if (desktop) {
   // Only decorative loops are paused. One-shot transitions can signal completion
   // to the site, and the media clock must keep running in the tray.
   let suspended = new WeakSet();
+  let backgrounded=false;
   function pauseLoops(event) {
     const animations = event ? event.target.getAnimations() : document.getAnimations();
     for (const animation of animations) {
@@ -492,6 +495,8 @@ if (desktop) {
     }
   }
   function setBackground(hidden) {
+    if (hidden===backgrounded)return;
+    backgrounded=hidden;
     if (hidden) {
       pauseLoops();
       document.addEventListener("animationstart", pauseLoops, true);

@@ -232,6 +232,11 @@ impl Queue {
             .as_f64()
             .filter(|d| (0.0..=86400.).contains(d))
             .unwrap_or_default();
+        let rate = msg["rate"]
+            .as_f64()
+            .filter(|r| (0.1..=16.).contains(r))
+            .unwrap_or(1.);
+        let previous_rate = item["rate"].as_f64().unwrap_or(1.);
         let old = &item["timeline"];
         let end = if d > 0. {
             (d * 1000.) as u64
@@ -242,18 +247,27 @@ impl Queue {
             .as_f64()
             .filter(|p| (0.0..=86400.).contains(p) && (d == 0. || *p <= d))
         {
-            let ms = (p * 1000.) as u64;
+            let ms = (p * 1000.).round() as u64;
+            // LastUpdatedTime must correspond to the actual media sample.
+            // IPC can sit in the UI queue while the host is busy.
+            let sampled = msg["observed_ms"]
+                .as_i64()
+                .filter(|t| (0..=5000).contains(&(chrono::Utc::now().timestamp_millis() - *t)))
+                .and_then(chrono::DateTime::from_timestamp_millis)
+                .map(|t| json!(t.to_rfc3339()))
+                .unwrap_or_else(stamp);
             // A whole-second clock may repeat. Keep the time of its first observation.
             if old["Position"] != ms
+                || rate != previous_rate
                 || was_playing != playing
                 || old["EndTime"] != end
                 || msg["seek"] == true
             {
-                item["timeline"] = json!({"Position":ms,"EndTime":end,"LastUpdatedTime":stamp()});
+                item["timeline"] = json!({"Position":ms,"EndTime":end,"LastUpdatedTime":sampled});
                 item["seek"] = json!(msg["seek"] == true);
             }
             item["player_clock"] = json!(true);
-        } else if new_track || was_playing != playing {
+        } else if new_track || was_playing != playing || rate != previous_rate {
             let elapsed = if was_playing {
                 old["LastUpdatedTime"]
                     .as_str()
@@ -265,10 +279,14 @@ impl Queue {
             } else {
                 0
             };
-            let pos = old["Position"].as_u64().unwrap_or_default() + elapsed;
+            let pos = old["Position"].as_u64().unwrap_or_default()
+                + (elapsed as f64 * previous_rate) as u64;
             item["timeline"] = json!({"Position":pos,"EndTime":end,"LastUpdatedTime":stamp()});
         }
+        item["rate"] = json!(rate);
+        item["coarse"] = json!(msg["coarse"] == true);
         if new_track
+            || rate != previous_rate
             || was_playing != playing
             || msg["seek"] == true
             || (!text(&msg["artist"]).is_empty() && item["artist"] != msg["artist"])
@@ -361,12 +379,18 @@ impl Queue {
                 json!({
                     "source_app_id":"bot",
                     "media_properties":{"Title":item["title"],"Artist":item["artist"],"Thumbnail":item["cover"]},
-                    "playback_info":{"PlaybackStatus":4,"Seek":item["seek"]==true},
+                    "playback_info":{
+                        "PlaybackStatus":4, "Seek":item["seek"]==true,
+                        "PlaybackRate":item["rate"].as_f64().unwrap_or(1.),
+                        "Coarse":item["coarse"]==true
+                    },
                     "timeline_properties":timeline
                 })
             });
         for (field, key) in [("Artist", "artist"), ("Thumbnail", "cover")] {
-            if text(&req["media_properties"][field]).is_empty() {
+            if field == "Artist" && !text(&item["artist"]).is_empty() {
+                req["media_properties"][field] = item["artist"].clone();
+            } else if text(&req["media_properties"][field]).is_empty() {
                 req["media_properties"][field] = fallback()
                     .map(|s| &s["media_properties"][field])
                     .filter(|x| !text(x).is_empty())

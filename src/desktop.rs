@@ -1,9 +1,9 @@
 use crate::*;
 use tao::{
-    dpi::LogicalSize,
+    dpi::{LogicalSize, PhysicalPosition},
     event::{Event, WindowEvent},
     event_loop::{ControlFlow, EventLoopBuilder, EventLoopProxy, EventLoopWindowTarget},
-    platform::windows::IconExtWindows,
+    platform::windows::{IconExtWindows, WindowExtWindows},
     window::{Icon, Window, WindowBuilder},
 };
 use tray_icon::{
@@ -93,9 +93,37 @@ fn autorun(set: Option<bool>) -> Result<bool> {
 struct Panel {
     view: WebView,
     window: Window,
+    parked: Option<PhysicalPosition<i32>>,
 }
 impl Panel {
-    fn show(&self) {
+    fn park(&mut self) {
+        if self.parked.is_some() {
+            return;
+        }
+        if self.window.is_maximized() {
+            self.window.set_maximized(false);
+        }
+        // A hidden WebView stops requestAnimationFrame. Keep the queue page
+        // active outside the desktop while the tray owns the bot window.
+        self.parked = Some(
+            self.window
+                .outer_position()
+                .unwrap_or(PhysicalPosition::new(100, 100)),
+        );
+        let _ = self.view.evaluate_script("window.lumaCue?.('background')");
+        self.window.set_focusable(false);
+        let _ = self.window.set_skip_taskbar(true);
+        self.window.set_minimized(false);
+        self.window
+            .set_outer_position(PhysicalPosition::new(-30000, -30000));
+    }
+    fn show(&mut self) {
+        if let Some(pos) = self.parked.take() {
+            self.window.set_outer_position(pos);
+            self.window.set_focusable(true);
+            let _ = self.window.set_skip_taskbar(false);
+            let _ = self.view.evaluate_script("window.lumaCue?.('foreground')");
+        }
         self.window.set_visible(true);
         self.window.set_minimized(false);
         self.window.set_focus();
@@ -153,10 +181,14 @@ impl Desktop {
         let mut context = WebContext::new(Some(folder));
         let mut builder = WebViewBuilder::new_with_web_context(&mut context)
             .with_new_window_req_handler(|_, _| NewWindowResponse::Deny);
+        // WebViews share one profile and must use identical environment
+        // options even when the settings window was created before the bot.
+        let mut args = String::new();
         if !self.accelerate {
-            builder =
-                builder.with_additional_browser_args("--disable-gpu --disable-gpu-compositing");
+            args.push_str("--disable-gpu --disable-gpu-compositing ");
         }
+        args.push_str("--disable-backgrounding-occluded-windows");
+        builder = builder.with_additional_browser_args(&args);
         let proxy = self.proxy.clone();
         let view = match kind {
             "preview" => builder.with_url(&self.url).build(&window)?,
@@ -217,8 +249,12 @@ impl Desktop {
                     .build(&window)?
             }
         };
-        *slot = Some(Panel { view, window });
-        slot.as_ref().unwrap().show();
+        *slot = Some(Panel {
+            view,
+            window,
+            parked: None,
+        });
+        slot.as_mut().unwrap().show();
         Ok(())
     }
     fn players(&self) -> Value {
@@ -256,6 +292,11 @@ impl Desktop {
                         );
                     self.first = false;
                     panel.view.evaluate_script(&script)?;
+                    if panel.parked.is_some() {
+                        panel
+                            .view
+                            .evaluate_script("window.lumaCue?.('background')")?;
+                    }
                 }
                 return Ok(());
             }
@@ -513,11 +554,20 @@ pub fn run(app: Shared, url: String) -> Result<()> {
                 event: WindowEvent::CloseRequested,
                 ..
             } => {
-                if let Some(p) = &ui.bot
+                if let Some(p) = &mut ui.bot
                     && p.window.id() == window_id
                 {
-                    let _ = p.view.set_visible(false);
-                    p.window.set_visible(false);
+                    let connected = {
+                        let app = ui.app.lock().unwrap();
+                        let bot = &app.cfg["REQUESTS"];
+                        bot["enabled"] == true && bot["mode"] == "Tearin Bot"
+                    };
+                    if connected {
+                        p.park();
+                    } else {
+                        p.window.set_visible(false);
+                        let _ = p.view.set_visible(false);
+                    }
                 }
                 if ui
                     .settings

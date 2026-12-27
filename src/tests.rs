@@ -268,3 +268,47 @@ fn reset_ignores_stale_tearin_heartbeat_until_new_order() -> Result<()> {
     assert_eq!(p.commands, [false, true, false]);
     Ok(())
 }
+
+#[test]
+fn tearin_clock_preserves_sample_time_speed_and_pause() -> Result<()> {
+    let mut p = FakePlayer::default();
+    let mut q = Queue::default();
+    let cfg = requests();
+    let ts = chrono::Utc::now().timestamp_millis() - 375;
+    let mut msg = json!({"user":"Guest","title":"Test","artist":"Singer","playing":true,"duration":200,
+        "position":12.3456,"waiting":false,"observed_ms":ts,"rate":1.25});
+    q.tearin(msg.clone(), &cfg, &mut p)?;
+    let value = snapshot(&mut q);
+    let clock = &value["timeline_properties"];
+    assert_eq!(
+        chrono::DateTime::parse_from_rfc3339(text(&clock["LastUpdatedTime"]))?.timestamp_millis(),
+        ts
+    );
+    assert_eq!(clock["Position"], 12346);
+    assert_eq!(value["playback_info"]["PlaybackRate"], 1.25);
+    msg["position"] = json!(0);
+    msg["rate"] = json!(1.0);
+    msg["seek"] = json!(true);
+    msg["observed_ms"] = json!(ts + 120000);
+    msg["coarse"] = json!(true);
+    q.tearin(msg, &cfg, &mut p)?;
+    let after = snapshot(&mut q);
+    assert_eq!(after["timeline_properties"]["Position"], 0);
+    assert_ne!(
+        after["timeline_properties"]["LastUpdatedTime"],
+        clock["LastUpdatedTime"]
+    );
+    assert_eq!(after["playback_info"]["Seek"], true);
+    assert_eq!(after["playback_info"]["Coarse"], true);
+    Ok(())
+}
+
+#[test]
+fn lyric_line_count_is_visible_in_obs_config() {
+    let mut cfg = defaults();
+    assert_eq!(visual(&cfg)["lyricsLines"], 5);
+    for lines in 3..=7 {
+        cfg["WIDGET"]["lyrics_lines"] = json!(lines);
+        assert_eq!(visual(&cfg)["lyricsLines"], lines);
+    }
+}

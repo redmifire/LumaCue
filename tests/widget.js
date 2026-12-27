@@ -348,6 +348,87 @@
   check(pendingSignal?.aborted, "old lookup still running on cache hit");
   await slow;
   check(!lyricsCache.has("stale"), "cancelled lookup cached");
+  const song = "Synthetic 154", author = "zhanulka";
+  const synced = Array.from({length: 100},(_,i) =>
+    "["+String(Math.floor(i/60)).padStart(2,"0")+":"+String(i%60).padStart(2,"0")+".00]Row "+i).join("\n");
+  const candidate = {trackName:song,artistName:author,duration:100,syncedLyrics:synced};
+  const keyForTest = state.trackKey;
+  const responses=[];
+  window.fetch = async url => {
+    responses.push(url);
+    return {ok:true, json:async()=>url.includes("/get?") ? {plainLyrics:"untimed"} :
+      [{...candidate,duration:132,syncedLyrics:"[00:00]Other version"},
+        {...candidate,artistName:"Different",syncedLyrics:"[00:00]Unrelated"},candidate]};
+  };
+  lyricsCache.delete(keyForTest);
+  await loadLyrics(keyForTest,author+" — "+song,"","",100000);
+  check(responses.length===2 && decodeURIComponent(responses[0]).includes("artist_name=zhanulka"),
+    "request metadata was not split");
+  check(state.lyricsMode==="synced" && state.lyricRows.length===100,"matched different version");
+  check(parseLrc("[offset:+250]\n[00:03.50]Demo")[0].timeMs===3250,"lrc offset");
+  for (const limit of [3,4,5,6,7]) {
+    CONFIG.lyricsLines=limit;
+    for(const theme of ["album-art","crew-dark","cassette"]){
+      CONFIG.theme=theme;
+      applyVisualConfig();
+      renderLyricsLines("synced",parseLrc(synced));
+      for(const index of [0,1,24,55,54,99,31]){
+        updateLyricScroll(index);
+        centerLyrics(index,true);
+        const shown=els.lyricsTrack.querySelectorAll(".in-frame");
+        const above=Math.floor((limit-1)/2), below=limit-above-1;
+        check(shown.length===1+Math.min(index,above)+Math.min(99-index,below),"context rows "+limit);
+        check(state.lineEls.length<=limit+2 && state.lineEls[index-state.firstRow].textContent==="Row "+index,"windowed seek");
+        const wrap=els.lyricsWrap.getBoundingClientRect();
+        for(const node of shown){
+          const box=node.getBoundingClientRect();
+          check(box.top>=wrap.top-1 && box.bottom<=wrap.bottom+1,"clipped "+theme+" "+limit);
+          check(getComputedStyle(node).color!=="rgba(0, 0, 0, 0)","invisible neighbours");
+        }
+      }
+    }
+  }
+  window.fetch=async()=>({ok:true,json:async()=>({plainLyrics:"unmarked"})});
+  await loadLyrics(keyForTest,song,author,"",140000);
+  check(!els.lyricsTrack.childElementCount && state.lyricsMode==="none","unsynced lyrics were rendered");
+  lyricsCache.delete(keyForTest);
+  window.fetch=async()=>({ok:true,json:async()=>({...candidate,duration:140})});
+  await loadLyrics(keyForTest,song,author,"",140000);
+  check(state.lyricsMode==="synced","timed version missing after retry");
+  // Mock all data locally, including Cyrillic titles, alternate edits and no timestamps.
+  for(const [number, seconds] of [109,147,189].entries()){
+    const name="Тест "+number;
+    const versions=[{...candidate,trackName:name,duration:seconds+25},
+      {...candidate,trackName:name,duration:seconds}];
+    window.fetch=async()=>({ok:true,json:async()=>versions});
+    const id=state.trackKey="fixture"+number;
+    await loadLyrics(id,name,author,"",0);
+    await loadLyrics(id,name,author,"",seconds*1000);
+    check(lyricsCache.get(id).durationSec===seconds && state.lyricsMode==="synced","late duration ignored");
+    check(pickBestSearchMatch(versions,seconds,lyricCandidates(name,author))===versions[1],"wrong performance");
+    check(pickBestSearchMatch(versions,seconds+60,lyricCandidates(name,author))===null,"wrong length accepted");
+  }
+  const advance = (p,rate,status,seek=false)=>updateTimeline(
+    {Position:p,EndTime:180000,LastUpdatedTime:new Date(now).toISOString()},
+    {PlaybackStatus:status,PlaybackRate:rate,Seek:seek},false,true,true);
+  advance(42000,1.5,4,true);
+  now+=2000;
+  check(currentPosition(now)===45000,"wrong playback rate");
+  advance(45000,1.5,5);
+  now+=7000;
+  check(currentPosition(now)===45000,"pause drift");
+  advance(3000,1,4,true);
+  check(currentPosition(now)===3000,"request rewind");
+  for (const request of [true,false]){
+    for (let i=0;i<16;i++){
+      const expected=10000+i*750;
+      now+=750;
+      updateTimeline({Position:Math.floor(expected/1000)*1000,EndTime:190000,
+        LastUpdatedTime:new Date(now).toISOString()},
+        {PlaybackStatus:4,Coarse:true},!i,false,request);
+      check(currentPosition(now)===expected,"seconds-only clock drift");
+    }
+  }
   document.body.removeAttribute("class");
   document.body.textContent = "PASS";
 })().catch(error => { document.body.textContent = error.stack; });

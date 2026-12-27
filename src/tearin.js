@@ -27,7 +27,7 @@
       if (change.type === "attributes" && target.querySelector(selector)) return report();
     }
   });
-  const playbackEvents = ["play","playing","pause","ended","loadedmetadata","seeked"];
+  const playbackEvents = ["play","playing","pause","ended","loadedmetadata","seeked","ratechange","durationchange"];
   function startReporting(){
     if(!interval){
       interval=setInterval(report,750);
@@ -73,7 +73,7 @@
     }
     endedAt=null;
     if(current && (event?.type==="ended" || (src && current.src && current.src!==src)))boundary=true;
-    if(event?.type==="seeked")value.seek=true;
+    if(event?.type==="seeked" && event.target===lastPlayer)value.seek=true;
     const complete=value.user && value.title;
     if(!complete && current && !value.waiting && lastPlayer?.isConnected && !lastPlayer.ended &&
        (!lastPlayer.paused || lastPlayer.currentTime>0)){
@@ -114,8 +114,9 @@
     if(packet===previous&&performance.now()-heartbeat<5000)return;
     previous=packet;
     heartbeat=performance.now();
-    window.ipc.postMessage(packet);
-    status.textContent=" Подключено";
+    if (Number.isFinite(value.position)) value.observed_ms=Date.now();
+    window.ipc.postMessage(JSON.stringify(value));
+    if(status.textContent!==" Подключено")status.textContent=" Подключено";
   }
   action("Назад",()=>history.back());
   action("Обновить",()=>location.reload());
@@ -141,7 +142,18 @@
   });
   action("☰",()=>{for(const child of buttons.children)if(child.textContent!=="☰")child.hidden=!child.hidden});
   buttons.append(status);
-  document.addEventListener("visibilitychange",()=>window.lumaCue(document.hidden?"background":"foreground"));
+  function restoreReporting(){
+    if(!interval)return;
+    previous="";
+    report();
+  }
+  window.addEventListener("pageshow",restoreReporting);
+  document.addEventListener("resume",restoreReporting);
+  window.addEventListener("online",restoreReporting);
+  document.addEventListener("visibilitychange",()=>{
+    window.lumaCue(document.hidden?"background":"foreground");
+    restoreReporting();
+  });
   if(document.hidden)window.lumaCue("background");
   if(window.lumaCue(/*startup*/))startReporting();
 })()

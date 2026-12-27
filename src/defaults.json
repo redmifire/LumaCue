@@ -23,6 +23,7 @@
     "show_title": true,
     "show_artist": true,
     "show_lyrics": true,
+    "lyrics_lines": 5,
     "show_art": true,
     "show_progress": true,
     "text_align": "left",

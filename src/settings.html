@@ -102,7 +102,7 @@ function render(tab){
    const items=Array.isArray(choices)?Object.fromEntries([...choices,value].map(x=>[x,x||"Автоматически"])):choices;
    for(const [id,title] of Object.entries(items))field.add(new Option(title,id));
   }else if(number){
-   field.type="number";field.required=true;field.min=spec[0];field.max=spec[1];field.step="any"
+   field.type="number";field.required=true;field.min=spec[0];field.max=spec[1];field.step=key==="lyrics_lines"?"1":"any"
   }else if(toggle){field.type="checkbox";field.checked=value}
   else if(["text_color","artist_color","accent"].includes(key))field.type="color";
   else if(key.includes("token"))field.type="password";

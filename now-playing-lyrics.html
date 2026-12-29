@@ -331,7 +331,7 @@
       will-change: transform;
     }
 
-    .title-track.scrolling {
+    .visible .playing .title-track.scrolling {
       animation: marquee var(--marquee-duration, 10s) linear infinite;
     }
 
@@ -557,7 +557,7 @@
         repeating-conic-gradient(#e0dace 0deg 16deg,#151415 16deg 60deg);
       animation:wind 3.2s linear infinite paused;
     }
-    .playing .reel { animation-play-state:running; }
+    .visible .playing:not(.outgoing) .reel { animation-play-state:running; }
     @keyframes wind { to { transform:rotate(360deg); } }
     @media (prefers-reduced-motion: reduce) { .playing .reel { animation:none; } }
     .tape-glass {
@@ -1052,7 +1052,7 @@
       } catch (_) {}
     }
 
-    const lyricsCache = new Map();
+    let cachedLyrics = null;
     let lyricRequest = null;
 
     const state = {
@@ -1072,7 +1072,6 @@
       autoHidden: false,
       lyricArgs: null,
       lyricsMode: "none",
-      syncedLines: [],
       lineEls: [],
       lyricRows: [],
       firstRow: 0,
@@ -1097,7 +1096,10 @@
         (CONFIG.showWhilePaused || state.isPlaying) &&
         (!els.requester.hidden || !(CONFIG.autoHide && state.autoHidden));
 
-      if (shouldShow === isCurrentlyVisible) return;
+      if (shouldShow === isCurrentlyVisible) {
+        if (shouldShow && !document.hidden && state.isPlaying !== (timelineTimer !== null)) syncMotion();
+        return;
+      }
       isCurrentlyVisible = shouldShow;
       syncMotion();
 
@@ -1182,6 +1184,8 @@
     }
 
     function renderLyricsLines(mode, lines) {
+      lyricsFade?.cancel();
+      lyricsFade = null;
       // Never interpolate from the previous song's last line, even on a cache hit.
       els.lyricsTrack.style.transition = "none";
       els.lyricsTrack.style.transform = "translateY(0px)";
@@ -1195,7 +1199,6 @@
       state.lyricsMode = mode;
 
       if (mode === "none" || lines.length === 0) {
-        state.syncedLines = [];
         return;
       }
 
@@ -1203,7 +1206,7 @@
       layoutLyricWindow(index);
       updateLyricScroll(index);
       if (canAnimate()) {
-        els.lyricsTrack.animate([{ opacity: 0 }, { opacity: 1 }], CONFIG.animDuration);
+        lyricsFade = els.lyricsTrack.animate([{ opacity: 0 }, { opacity: 1 }], CONFIG.animDuration);
       }
     }
 
@@ -1240,7 +1243,7 @@
       if (!Array.isArray(results)) return null;
       let best = null, score = Infinity;
       for (const row of results) {
-        if (!row?.syncedLyrics || !parseLrc(row.syncedLyrics).length) continue;
+        if (!row?.syncedLyrics) continue;
         const title = lyricName(cleanTitle(row.trackName || row.name));
         const artist = lyricName(row.artistName);
         const delta = durationSec && row.duration > 0 ? Math.abs(row.duration-durationSec) : 0;
@@ -1252,7 +1255,10 @@
           if (wanted && artist && !exact && !artist.startsWith(wanted+" ") &&
               !wanted.startsWith(artist+" ")) continue;
           const distance = delta + (exact ? 0 : 1) + (durationSec && !row.duration ? 4 : 0);
-          if (distance < score) { best = row; score = distance; }
+          if (distance < score && parseLrc(row.syncedLyrics).length) {
+            best = row;
+            score = distance;
+          }
         }
       }
       return best;
@@ -1278,20 +1284,17 @@
       lyricRequest = null;
       if (!CONFIG.showLyrics) return;
       const seconds = durationMs > 0 ? Math.round(durationMs / 1000) : 0;
-      const entry = lyricsCache.get(trackKey);
-      if (entry && (entry.durationSec == null || !seconds || Math.abs(entry.durationSec-seconds)<=1)) {
-        const cached = lyricsCache.get(trackKey);
-        if (state.trackKey !== trackKey) return;
-        state.syncedLines = cached.syncedLines;
-        renderLyricsLines(cached.mode, cached.syncedLines);
+      if (cachedLyrics?.trackKey === trackKey && (!seconds || Math.abs(cachedLyrics.durationSec-seconds)<=1)) {
+        if (state.trackKey === trackKey) renderLyricsLines(cachedLyrics.mode, cachedLyrics.rows);
         return;
       }
 
-      lyricRequest = new AbortController();
-      const { signal } = lyricRequest;
+      cachedLyrics = null;
       const durationSec = seconds;
       const pairs = lyricCandidates(title, artist);
       if (!pairs.length) return;
+      lyricRequest = new AbortController();
+      const { signal } = lyricRequest;
       const {name,author} = pairs[0];
       const params = new URLSearchParams({track_name:name});
       if (author) params.set("artist_name",author);
@@ -1309,6 +1312,7 @@
         if (signal.aborted) return;
         try {
           const res = await fetch("https://lrclib.net/api/" + query, {
+            cache: "no-store",
             signal: boundedSignal(signal, 4500)
           });
           if (res.status === 404) continue;
@@ -1317,6 +1321,7 @@
             continue;
           }
           const data = await res.json();
+          if (signal.aborted) return;
           found = pickBestSearchMatch(Array.isArray(data) ? data : [data], durationSec, pairs);
           if (found) break;
         } catch {
@@ -1324,13 +1329,10 @@
         }
       }
       if (signal.aborted || state.trackKey !== trackKey) return;
+      lyricRequest = null;
       const rows = found ? parseLrc(found.syncedLyrics) : [];
       const mode = rows.length ? "synced" : "none";
-      if (found) {
-        if (lyricsCache.size >= 48) lyricsCache.delete(lyricsCache.keys().next().value);
-        lyricsCache.set(trackKey,{mode,syncedLines:rows, durationSec});
-      }
-      state.syncedLines = rows;
+      if (found) cachedLyrics = {trackKey, mode, rows, durationSec};
       renderLyricsLines(mode, rows);
     }
 
@@ -1372,8 +1374,16 @@
       return CONFIG.animDuration > 0 && !window.matchMedia("(prefers-reduced-motion: reduce)").matches;
     }
 
-    function fadePreviousTrack() {
+    let lyricsFade = null;
+    let outgoingFade = null;
+    function removePreviousCard() {
+      outgoingFade?.cancel();
+      outgoingFade = null;
       els.cardWrap.querySelector(".outgoing")?.remove();
+    }
+
+    function fadePreviousTrack() {
+      removePreviousCard();
       if (!isCurrentlyVisible || !canAnimate()) return;
       const styles = getComputedStyle(els.card);
       const titleMotion = getComputedStyle(els.titleTrack).transform;
@@ -1390,8 +1400,10 @@
       els.cardWrap.appendChild(old);
       const fade = old.animate([{ opacity: 1 }, { opacity: 0 }],
         { duration: CONFIG.animDuration, easing: "ease-in-out", fill: "forwards" });
-      const cleanup = () => old.remove();
-      fade.finished.then(cleanup, cleanup);
+      outgoingFade = fade;
+      fade.onfinish = () => {
+        if (outgoingFade === fade) removePreviousCard();
+      };
     }
 
     // Sample once per cover. Prefer a repeated saturated shade over black borders or highlights.
@@ -1442,25 +1454,23 @@
         : CONFIG.useCustomColors ? CONFIG.artistColor : "#d6b29c");
     }
 
-    const coverPalette = new Map();
+    let colorSampled = false;
     function sampleArt() {
       const url = els.coverBg.currentSrc;
       if (!CONFIG.autoAccent || !CONFIG.showArt || !url || url !== state.lastThumb ||
           !els.coverBg.complete || !els.coverBg.naturalWidth) return;
-      if (coverPalette.has(url)) {
-        sampledColor = coverPalette.get(url);
-      } else {
+      if (!colorSampled) {
         try { sampledColor = coverColor(els.coverBg); }
         catch { sampledColor = null; }
-        // Never retain full-size base64 artwork in a cache key.
-        if (url.length <= 2048) {
-          if (coverPalette.size >= 40) coverPalette.delete(coverPalette.keys().next().value);
-          coverPalette.set(url, sampledColor);
-        }
+        colorSampled = true;
       }
       applyAccent();
     }
-    els.coverBg.onload = sampleArt;
+    els.coverBg.onload = () => {
+      if (requestArt && els.coverBg.currentSrc === state.lastThumb && state.lastThumb !== requestArt.fallback)
+        requestArt.fallback = null;
+      sampleArt();
+    };
 
     function recordCover(name) {
       let hue = 0;
@@ -1521,6 +1531,7 @@
       els.coverBg.classList.toggle("loaded", show);
       if ((show ? state.lastThumb : "") !== (els.coverBg.getAttribute("src") || "")) {
         sampledColor = null;
+        colorSampled = false;
         if (show) els.coverBg.src = state.lastThumb;
         else els.coverBg.removeAttribute("src");
       }
@@ -1602,19 +1613,36 @@
 
     function hideSession() {
       cancelLoadingTimeout();
+      removePreviousCard();
       els.card.classList.remove("switching");
       state.hasSession = false;
       state.isPlaying = false;
       updateVisibility();
     }
 
+    function endSession() {
+      hideSession();
+      clearTimeout(autoHideTimer);
+      lyricRequest?.abort();
+      lyricRequest = null;
+      cachedLyrics = null;
+      state.trackKey = state.lyricArgs = state.lastSample = null;
+      state.sourceId = state.requestId = null;
+      state.lastThumb = "";
+      requestArt = null;
+      updateCover();
+      renderLyricsLines("none", []);
+      els.titleTrack.classList.remove("scrolling");
+    }
+
     function waitForTrack() {
-      if (!state.hasSession || loadingTimer !== null) return;
+      if (state.trackKey === null || loadingTimer !== null) return;
       // Keep the last complete card, but freeze the lyrics and progress.
       state.positionMs = currentPosition(Date.now());
       state.isPlaying = false;
       els.card.classList.remove("playing");
-      loadingTimer = setTimeout(hideSession, LOAD_GRACE_MS);
+      syncMotion();
+      loadingTimer = setTimeout(endSession, LOAD_GRACE_MS);
     }
 
     let polling = false, refreshPending = false, watching = false;
@@ -1643,7 +1671,7 @@
         const data = await fetchJson(API_URL);
         if (!watching && Number.isSafeInteger(data.revision)) watchChanges(data.revision);
         if (data.request_switching && state.hasSession && state.requestId != null) {
-          els.cardWrap.querySelector(".outgoing")?.remove();
+          removePreviousCard();
           els.card.classList.add("switching");
           waitForTrack();
           return;
@@ -1701,6 +1729,7 @@
           updateCover();
         }
         if (changed) {
+          cachedLyrics = null;
           state.trackKey = newKey;
           els.requester.hidden = !session.requester;
           els.requester.textContent = session.requester ? "Заказал @" + session.requester.replace(/^@/, "") : "";
@@ -1721,7 +1750,7 @@
           els.artist.textContent = knownArtist || album || " ";
           state.lyricArgs = [newKey, title, knownArtist, album, state.durationMs];
           renderLyricsLines("none", []);
-          if (artist && artist !== priorArtist) lyricsCache.delete(newKey);
+          if (artist && artist !== priorArtist) cachedLyrics = null;
           loadLyrics(...state.lyricArgs);
         }
 
@@ -1868,7 +1897,7 @@
     }
 
     function syncMotion() {
-      if (isCurrentlyVisible && !document.hidden) {
+      if (isCurrentlyVisible && !document.hidden && state.isPlaying) {
         swayAnimation?.play();
         if (timelineTimer === null) timelineTimer = setInterval(animationLoop, 80);
         animationLoop();
@@ -1876,6 +1905,7 @@
         swayAnimation?.pause();
         clearInterval(timelineTimer);
         timelineTimer = null;
+        if (isCurrentlyVisible && !document.hidden) animationLoop();
       }
     }
     document.addEventListener("visibilitychange", syncMotion);

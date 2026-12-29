@@ -162,16 +162,16 @@
     media_properties: { Title: "A" },
     timeline_properties: {},
   };
-  window.fetch = async url => {
-    check(url === API_URL, "unexpected fetch");
-    return { ok: true, json: async () => ({ sessions: [session] }) };
-  };
-  for (const title of ["A", "B", "C", "D"]) {
-    lyricsCache.set(JSON.stringify(["test", "", title, "", 0]), {
-      mode: "synced", plainLines: [],
-      syncedLines: [10000, 20000, 50000, 80000].map(timeMs => ({ timeMs, text: title + timeMs })),
-    });
+  function mockPlayer(snapshot) {
+    return async url => {
+      if (url === API_URL) return {ok:true, json:async () => snapshot()};
+      const title = session.media_properties.Title;
+      const syncedLyrics = [10,20,50,80].map(s =>
+        "[" + Math.floor(s/60) + ":" + String(s%60).padStart(2,"0") + "]" + title + s*1000).join("\n");
+      return {ok:true, json:async () => ({syncedLyrics})};
+    };
   }
+  window.fetch = mockPlayer(() => ({sessions:[session]}));
   async function poll(title, position, stamp, duration = 100000) {
     session.media_properties.Title = title;
     session.timeline_properties = {
@@ -206,6 +206,8 @@
   check(state.activeIndex === 3, "initial mid-track sync");
   now += 1000;
   await poll("B", 99000, previous);
+  check(cachedLyrics?.trackKey === state.trackKey && cachedLyrics.rows === state.lyricRows,
+    "previous lyrics retained");
   check(state.activeIndex === 0 && els.progressFill.style.transform === "scaleX(0)", "old progress");
   check(els.lyricsTrack.querySelector(".active.in-frame")?.textContent === "B10000", "missing intro line");
   check(document.querySelectorAll(".outgoing").length === 1, "missing fade");
@@ -241,8 +243,11 @@
   now += 5000;
   check(currentPosition(now) === 65000, "pause");
   session.playback_info.PlaybackStatus = 4;
+  await poll("B", 65000, now, 120000);
   await poll("C", 0, null);
+  const interrupted = outgoingFade;
   await poll("D", 0, null);
+  check(interrupted?.playState === "idle", "previous fade still running");
   check(document.querySelectorAll(".outgoing").length === 1, "stacked transitions");
   now += 3000;
   await poll("D", 0, null);
@@ -251,8 +256,7 @@
   await new Promise(resolve => setTimeout(resolve, 100));
   check(!document.querySelector(".outgoing"), "fade not removed");
   const request = { ...session, requester: "Тест", request_id: "17" };
-  lyricsCache.set(JSON.stringify(["17", state.trackKey]), lyricsCache.get(state.trackKey));
-  window.fetch = async () => ({ ok: true, json: async () => ({ sessions: [], song_request: request }) });
+  window.fetch = mockPlayer(() => ({sessions:[], song_request:request}));
   await pollSmtc();
   check(!els.requester.hidden && els.requester.textContent.includes("@Тест"), "missing requester");
   await els.coverBg.decode();
@@ -261,6 +265,7 @@
   await pollSmtc();
   await els.coverBg.decode();
   check(els.coverBg.naturalWidth === 40, "late request cover");
+  check(!requestArt.fallback, "fallback retained after cover loaded");
   request.media_properties.Thumbnail = "data:image/png;base64,AAAA";
   await pollSmtc();
   await new Promise(resolve => setTimeout(resolve, 100));
@@ -271,11 +276,12 @@
   request.playback_info = {PlaybackStatus: 5};
   await pollSmtc();
   check(!isCurrentlyVisible, "paused request visible");
+  check(cachedLyrics?.trackKey === state.trackKey, "pause dropped current lyrics");
   request.playback_info.PlaybackStatus = 4;
   await pollSmtc();
   check(isCurrentlyVisible, "resumed request hidden");
   let gap = {sessions: [], request_idle:true};
-  window.fetch = async () => ({ok:true, json:async () => gap});
+  window.fetch = mockPlayer(() => gap);
   const beforeGap = state.trackKey;
   await pollSmtc();
   const timer = loadingTimer;
@@ -285,15 +291,17 @@
   await pollSmtc();
   check(timer !== null && loadingTimer === timer && isCurrentlyVisible, "request gap restarted timeout");
   check(currentPosition(now) === frozen && state.trackKey === beforeGap, "loading advanced old song");
+  check(timelineTimer === null, "timeline running between requests");
   check(!els.card.classList.contains("switching"),"buffering caused blur");
   gap={request_switching:true,sessions:[]};
   await pollSmtc();
   check(els.card.classList.contains("switching") && isCurrentlyVisible,"missing request transition");
   const repeatedRequest={...request,request_id:"19", timeline_properties:{Position:21200,EndTime:100000,LastUpdatedTime:new Date(now).toISOString()}};
-  lyricsCache.set(JSON.stringify(["19",JSON.parse(beforeGap)[1]]),lyricsCache.get(beforeGap));
   gap={song_request:repeatedRequest};
   await pollSmtc();
+  await new Promise(resolve => setTimeout(resolve, 0));
   check(!els.card.classList.contains("switching") && currentPosition(now)===21200 && state.activeIndex===1,"late request sync");
+  check(timelineTimer !== null, "timeline did not resume");
   repeatedRequest.media_properties={...request.media_properties,Artist:"Late artist"};
   const stable=state.trackKey;
   await pollSmtc();
@@ -304,7 +312,7 @@
   const paused = {...session, playback_info:{PlaybackStatus:5}};
   check(!pickSession({sessions:[paused], request_idle:true}), "streamer flashed between requests");
   check(pickSession({sessions:[paused]}) === paused, "normal pause preference lost");
-  window.fetch = async () => ({ ok: true, json: async () => ({ sessions: [session] }) });
+  window.fetch = mockPlayer(() => ({sessions:[session]}));
   await pollSmtc();
   check(els.requester.hidden, "requester after queue");
   const previousKey = state.trackKey;
@@ -326,6 +334,9 @@
   check(typeof expire === "function", "missing five-second timeout");
   expire();
   check(!isCurrentlyVisible && !state.hasSession, "idle card stayed visible");
+  check(!cachedLyrics && !state.lyricRows.length && !state.lineEls.length &&
+    !lyricRequest && !requestArt && !state.lastThumb && !els.coverBg.hasAttribute("src") &&
+    !outgoingFade && !lyricsFade && timelineTimer === null, "idle track resources retained");
   window.fetch = normalFetch;
   await pollSmtc();
   check(loadingTimer === null && isCurrentlyVisible && state.isPlaying, "stale hide after loading");
@@ -343,11 +354,14 @@
     pendingSignal = opts.signal;
     pendingSignal.addEventListener("abort", () => reject(new DOMException("cancelled","AbortError")));
   });
-  const slow = loadLyrics("stale","Test","","",0);
+  const slow = loadLyrics(state.trackKey,"Test","","",160000);
+  check(pendingSignal, "lookup did not start");
+  window.fetch = normalFetch;
   await loadLyrics(state.trackKey, "D","","",0);
-  check(pendingSignal?.aborted, "old lookup still running on cache hit");
-  await slow;
-  check(!lyricsCache.has("stale"), "cancelled lookup cached");
+  check(pendingSignal.aborted, "old lookup still running after replacement");
+  await Promise.race([slow, new Promise((_,reject) =>
+    setTimeout(() => reject(new Error("cancelled lookup hung")), 300))]);
+  check(cachedLyrics?.trackKey === state.trackKey, "replacement lookup missing");
   const song = "Synthetic 154", author = "zhanulka";
   const synced = Array.from({length: 100},(_,i) =>
     "["+String(Math.floor(i/60)).padStart(2,"0")+":"+String(i%60).padStart(2,"0")+".00]Row "+i).join("\n");
@@ -360,7 +374,7 @@
       [{...candidate,duration:132,syncedLyrics:"[00:00]Other version"},
         {...candidate,artistName:"Different",syncedLyrics:"[00:00]Unrelated"},candidate]};
   };
-  lyricsCache.delete(keyForTest);
+  cachedLyrics = null;
   await loadLyrics(keyForTest,author+" — "+song,"","",100000);
   check(responses.length===2 && decodeURIComponent(responses[0]).includes("artist_name=zhanulka"),
     "request metadata was not split");
@@ -391,7 +405,7 @@
   window.fetch=async()=>({ok:true,json:async()=>({plainLyrics:"unmarked"})});
   await loadLyrics(keyForTest,song,author,"",140000);
   check(!els.lyricsTrack.childElementCount && state.lyricsMode==="none","unsynced lyrics were rendered");
-  lyricsCache.delete(keyForTest);
+  cachedLyrics = null;
   window.fetch=async()=>({ok:true,json:async()=>({...candidate,duration:140})});
   await loadLyrics(keyForTest,song,author,"",140000);
   check(state.lyricsMode==="synced","timed version missing after retry");
@@ -404,7 +418,7 @@
     const id=state.trackKey="fixture"+number;
     await loadLyrics(id,name,author,"",0);
     await loadLyrics(id,name,author,"",seconds*1000);
-    check(lyricsCache.get(id).durationSec===seconds && state.lyricsMode==="synced","late duration ignored");
+    check(cachedLyrics.trackKey===id && cachedLyrics.durationSec===seconds && state.lyricsMode==="synced","late duration ignored");
     check(pickBestSearchMatch(versions,seconds,lyricCandidates(name,author))===versions[1],"wrong performance");
     check(pickBestSearchMatch(versions,seconds+60,lyricCandidates(name,author))===null,"wrong length accepted");
   }

@@ -96,6 +96,7 @@ impl Media {
                                     != s["playback_info"]["PlaybackStatus"]
                                 || jumped(prev, s)
                         });
+                worker.retain_session_covers(value["sessions"].as_array().unwrap());
                 *old = value;
                 last = Some(Instant::now());
                 if changed {
@@ -104,6 +105,13 @@ impl Media {
             }
         });
         reader
+    }
+    pub(crate) fn retain_session_covers(&self, sessions: &[Value]) {
+        self.pictures.lock().unwrap().retain(|(_, url, _, _)| {
+            sessions
+                .iter()
+                .any(|s| s["media_properties"]["Thumbnail"] == *url)
+        });
     }
     fn manager(&mut self) -> Result<Manager> {
         if self.manager.is_none() {

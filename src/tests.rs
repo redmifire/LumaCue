@@ -1,6 +1,30 @@
 use super::*;
 use queue::{Player, Queue};
 
+#[test]
+fn drop_obsolete_covers_when_tracks_change_or_players_close() {
+    let media = media::Media::default();
+    for url in ["old", "new", "paused"] {
+        media.pictures.lock().unwrap().push_back((
+            url.to_string(),
+            url.to_string(),
+            Arc::from([1u8]),
+            Instant::now(),
+        ));
+    }
+    media.retain_session_covers(&[
+        json!({"media_properties":{"Thumbnail":"new"}}),
+        json!({"media_properties":{"Thumbnail":"paused"}}),
+    ]);
+    let pictures = media.pictures.lock().unwrap();
+    assert_eq!(pictures.len(), 2);
+    assert_eq!(pictures[0].1, "new");
+    assert_eq!(pictures[1].1, "paused");
+    drop(pictures);
+    media.retain_session_covers(&[]);
+    assert!(media.pictures.lock().unwrap().is_empty());
+}
+
 #[derive(Default)]
 struct FakePlayer {
     paused: bool,
